@@ -17,8 +17,6 @@ authors = ["SO4 Markets"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-# Allow during the Rust 2024 migration while dependencies and generated code settle on one lifetime spelling.
-mismatched_lifetime_syntaxes = "allow"
 
 # [profile.release] uses `panic = "unwind"` so CatchPanicLayer and the main
 # task recovery paths can catch panics; the process-level restart policy still
