@@ -25,7 +25,7 @@ under `[Unreleased]` (see `AGENTS.md` §3).
 - Boot-time bounds for `PRICE_LOOP_MS` / `KEEPER_LOOP_MS` (250–60000 ms, and `PRICE_LOOP_MS` below every token's `stale_after_seconds`), a `KEEPER_INDEX` cap of 255, and `PYTH_API_KEY` shape validation; startup warnings for pyth tokens with no key and for tokens one source outage away from two-source aggregation; the `oracle_token_sources_available` gauge (#1464, #1465, #1466, #1467)
 - `rust-toolchain.toml` to pin stable toolchain for reproducible builds (#979)
 - Package metadata (version, edition, license, repository, description) to workspace `Cargo.toml` (#977)
-- Missing env vars (`SET_PRICES_TX_FEE`, `KEEPER_TX_FEE`, `PYTH_API_KEY`) to `oracle/README.md` (#974)
+- Missing env vars (`SET_PRICES_TX_FEE`, `KEEPER_TX_FEE`, `PYTH_API_KEY`) to the environment-variable reference (now `docs/ENVIRONMENT.md`) (#974, #1432)
 - This `CHANGELOG.md` file (#978)
 - Boot-time validation rejecting the same contract ID in two of
   `ORACLE_CONTRACT_ID` / `ROLE_STORE` / `DATA_STORE` / `ORDER_HANDLER` /
@@ -40,7 +40,7 @@ under `[Unreleased]` (see `AGENTS.md` §3).
   constants used by both the keeper loop and `/ready`
 - `docs/ENVIRONMENT.md`, the single environment-variable reference, and the `env-docs` CI job (`scripts/check-env-docs.sh`) that checks it against the code (#1432)
 - `docs/README.md` index linked from `README.md`; plan documents carry a `Status:` line and `plan.md` moved to `docs/REWRITE_PLAN.md` (#1433, #1434)
-- Test-only `COINBASE_BASE_URL` / `BINANCE_BASE_URL` config overrides, threaded through both price fetch paths, and a CI check that no tracked `*.rs` file starts with a UTF-8 BOM (#1264)
+- CI check that no tracked `*.rs` file starts with a UTF-8 BOM (#1264)
 
 ### Fixed
 - Coinbase's request shape is no longer inferred from substrings in the base URL: the currency is always sent as `?currency=…`, so a plain `http://host:port/path` override produces `/path?currency=BTC` instead of `/pathBTC` (#1264).

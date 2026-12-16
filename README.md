@@ -254,6 +254,7 @@ to `railway.json`, which is committed to the repo.
 - [docs/README.md](docs/README.md) — index of everything under `docs/`
 - [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) — every environment variable, its default and whether it is required
 - [docs/RUNBOOK.md](docs/RUNBOOK.md) — operator runbook: symptoms, diagnosis, remediation
+- [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) — disaster recovery procedure
 - [docs/KEEPER_STATE_MACHINE.md](docs/KEEPER_STATE_MACHINE.md) — the keeper failure state machine
 - [docs/RISK_MECHANICS.md](docs/RISK_MECHANICS.md) — design-only reference for the external liquidation/ADL/insurance-fund contracts (not implemented in this service)
 
