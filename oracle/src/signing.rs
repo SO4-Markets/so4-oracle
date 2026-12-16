@@ -246,6 +246,52 @@ mod tests {
         assert_eq!(err, SigningError::InvalidKeyLength);
     }
 
+    /// #1557 — a non-ASCII network passphrase must be signed as its raw UTF-8
+    /// bytes and the resulting signature must verify against that payload.
+    #[test]
+    fn sign_price_with_non_ascii_network_passphrase() {
+        let hex_key = "1111111111111111111111111111111111111111111111111111111111111111";
+        let signing_key = signing_key_from_hex(hex_key).unwrap();
+        let public_key = signing_key.verifying_key();
+
+        let passphrase = "Réseau ñ ü 中文";
+        let ledger_seq: u32 = 42;
+        let token_strkey = "CTOKEN";
+        let min: i128 = -100;
+        let max: i128 = 100;
+        let timestamp: u64 = 1_700_000_000;
+
+        let signature = sign_price(
+            hex_key,
+            passphrase,
+            ledger_seq,
+            token_strkey,
+            min,
+            max,
+            timestamp,
+        )
+        .expect("signing with a non-ASCII passphrase must succeed");
+
+        let payload = build_price_message(
+            passphrase,
+            ledger_seq,
+            token_strkey,
+            min,
+            max,
+            timestamp,
+        );
+        assert!(
+            public_key.verify(&payload, &signature).is_ok(),
+            "signature must verify against the UTF-8 passphrase payload"
+        );
+
+        // The passphrase is encoded as raw UTF-8 bytes, not lossily replaced.
+        assert!(
+            payload.starts_with(passphrase.as_bytes()),
+            "payload must start with the passphrase UTF-8 bytes"
+        );
+    }
+
     #[test]
     fn test_build_price_message_layout() {
         let payload = build_price_message(
