@@ -14,6 +14,18 @@ pub const ENV_KEY: &str = "PRICE_FEED_CONFIG";
 pub const DEFAULT_BIND_ADDR: &str = "0.0.0.0:8080";
 pub const DEFAULT_TESTNET_HORIZON_URL: &str = "https://horizon-testnet.stellar.org";
 pub const DEFAULT_MAINNET_HORIZON_URL: &str = "https://horizon.stellar.org";
+/// Default `PRICE_LOOP_MS`: one fetch/aggregate/submit cycle per second.
+///
+/// API tier requirement: every cycle hits each configured source for every
+/// token. Binance and Pyth batch per cycle (one HTTP request each); Coinbase
+/// is one request per token. The stock `config/tokens.json` (three market
+/// sources + one `fixed`) therefore issues about five public-endpoint
+/// requests per second, which fits the free/public tiers of Binance,
+/// Coinbase, and Pyth Hermes. Raising token count or lowering
+/// `PRICE_LOOP_MS` toward `MIN_LOOP_MS` (250) multiplies that rate and will
+/// start returning 429s on free tiers — source clients treat 429 as
+/// retryable, but sustained throttling lets prices go stale. A paid API tier
+/// is required before raising the token set or shrinking the interval.
 pub const DEFAULT_PRICE_LOOP_MS: u64 = 1_000;
 pub const DEFAULT_KEEPER_LOOP_MS: u64 = 1_500;
 /// Longest accepted `stale_after_seconds`. The oracle contract rejects a
