@@ -209,6 +209,7 @@ pub struct Config {
     /// Interval between price-feed refresh cycles. Env: `PRICE_LOOP_MS`, default 1000ms.
     pub price_loop_interval: Duration,
     /// Interval between keeper execution cycles. Env: `KEEPER_LOOP_MS`, default 1500ms.
+    /// Valid range: `MIN_LOOP_MS`–`MAX_LOOP_MS` (250–60000 ms).
     pub keeper_loop_interval: Duration,
     /// Token feed configuration (symbols, sources, addresses).
     pub price_feed: PriceFeedConfig,
