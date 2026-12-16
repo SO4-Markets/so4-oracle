@@ -32,6 +32,9 @@ impl std::error::Error for SigningError {}
 /// - `min`: i128 Big-Endian
 /// - `max`: i128 Big-Endian
 /// - `timestamp`: u64 Big-Endian
+///
+/// The on-chain verifier in `SO4-Markets/contracts` must decode `min`/`max` as
+/// big-endian i128 and mirror this layout byte for byte.
 pub fn build_price_message(
     network_passphrase: &str,
     ledger_seq: u32,

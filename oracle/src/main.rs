@@ -5,9 +5,10 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-/// Exit code for configuration errors, distinct from transient runtime
-/// failures so an orchestrator restart policy can avoid retrying a
-/// misconfigured deployment (railway.json `restartPolicyMaxRetries`).
+/// Exit code 78 for configuration errors (and preflight hard failures),
+/// distinct from transient runtime failures so an orchestrator restart policy
+/// can avoid retrying a misconfigured deployment (railway.json
+/// `restartPolicyMaxRetries`). Documented in `docs/ENVIRONMENT.md` for operators.
 const CONFIG_ERROR_EXIT_CODE: i32 = 78;
 
 #[tokio::main]
@@ -16,12 +17,8 @@ async fn main() {
     // env vars directly — stay quiet for it. A .env that *exists but fails to
     // parse* is an operator mistake that would otherwise surface only as a
     // confusing downstream "required env var X not set" (#809).
-    if let Err(error) = dotenvy::dotenv() {
-        if error.not_found() {
-            tracing::debug!("no .env file found; using process environment only");
-        } else {
-            tracing::warn!(%error, "failed to load .env file; using process environment only");
-        }
+    if let Some(error) = dotenv_parse_error(dotenvy::dotenv()) {
+        tracing::warn!(%error, "failed to load .env file; using process environment only");
     }
     // `oracle --health-check` is the Docker HEALTHCHECK (#1431), so the
     // runtime image needs no curl. It only probes the running instance.
@@ -268,6 +265,15 @@ async fn shutdown_signal(token: CancellationToken) {
     token.cancel();
 }
 
+/// Return the error when a `.env` load failed because the file exists but is
+/// malformed; `Ok` and a missing file both return `None` (#809, #1584).
+fn dotenv_parse_error(result: Result<(), dotenvy::Error>) -> Option<dotenvy::Error> {
+    result.err().filter(|error| !error.not_found())
+}
+
+/// URL the `--health-check` probe calls: `/health` on loopback at the
+/// `BIND_ADDR` port, falling back to the default port when unset or invalid.
+fn health_check_url(bind_addr: Option<&str>) -> String {
 /// URL the `--health-check` probe calls: `/health` (API server) or
 /// `/health/keeper` on loopback at the `BIND_ADDR` port, falling back to the
 /// default port when unset or invalid.
@@ -297,7 +303,8 @@ mod tests {
     use super::health_check_url;
     use super::{drain_background_tasks, drain_timeout, use_pretty_logs, BackgroundTask};
     use super::{
-        drain_background_tasks, drain_timeout, health_check_url, use_pretty_logs, BackgroundTask,
+        dotenv_parse_error, drain_background_tasks, drain_timeout, health_check_url,
+        use_pretty_logs, BackgroundTask,
     };
 
     #[test]
@@ -334,6 +341,26 @@ mod tests {
         assert!(use_pretty_logs(Some("pretty")));
         assert!(use_pretty_logs(Some("PRETTY")));
         assert!(use_pretty_logs(Some(" Pretty ")));
+    }
+
+    // #1584 — a .env that exists but is malformed must surface as a parse
+    // error (warn and continue on the process environment), not look missing.
+    #[test]
+    fn dotenv_parse_error_flags_malformed_env_file() {
+        let path = std::env::temp_dir().join("so4-oracle-malformed.env");
+        std::fs::write(&path, "BROKEN\n").unwrap();
+        let result = dotenvy::from_path(&path);
+        std::fs::remove_file(&path).ok();
+        let error = dotenv_parse_error(result).expect("malformed .env must be a parse error");
+        assert!(!error.not_found(), "malformed .env must not look missing: {error}");
+    }
+
+    // #1584 — a missing .env is the normal production case and must stay quiet.
+    #[test]
+    fn dotenv_parse_error_ignores_missing_env_file() {
+        let path = std::env::temp_dir().join("so4-oracle-definitely-absent.env");
+        let _ = std::fs::remove_file(&path);
+        assert!(dotenv_parse_error(dotenvy::from_path(&path)).is_none());
     }
 
     // #1418 — the two sequential stages together must fit the total budget.

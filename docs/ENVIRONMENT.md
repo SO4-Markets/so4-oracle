@@ -10,6 +10,12 @@ plus the logging and preflight switches in `oracle/src/main.rs`. A near-miss
 such as `ORDER_HANDLER_CONTRACT_ID` is silently ignored, and the process then
 exits with a "required env var not set" error (#499).
 
+**Exit codes for orchestrators**: configuration errors and preflight hard
+failures exit with code **78** (`CONFIG_ERROR_EXIT_CODE` in `oracle/src/main.rs`)
+so a restart policy can distinguish a misconfigured deployment from a
+transient crash and stop retrying (see `railway.json`
+`restartPolicyMaxRetries`). Bind failures and other runtime errors exit 1.
+
 CI enforces this table: `scripts/check-env-docs.sh` fails if a variable the
 code reads is missing here, or if a row here names a variable the code no
 longer reads. Add or remove a row in the same PR that changes `config.rs` or
