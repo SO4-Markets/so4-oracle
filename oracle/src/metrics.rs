@@ -108,6 +108,10 @@ pub struct Metrics {
     /// Sources that returned a price for each symbol in the latest price
     /// cycle (#1467), so "down to two sources" is alertable.
     token_sources_available: Mutex<BTreeMap<String, usize>>,
+    /// Per-token staleness flag (1 = stale, 0 = fresh) for monitoring
+    /// dashboards (#1615). Updated every price cycle from the cached price age
+    /// versus the token's `stale_after_seconds` threshold.
+    token_price_stale: Mutex<BTreeMap<String, u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,14 +243,21 @@ impl Metrics {
         Self::stamp(&mut c);
     }
 
-    /// Record that `source`'s price for `symbol`/`token` was excluded by the
-    /// outlier filter during a price cycle (#728).
     /// Record how many sources returned a price for `symbol` this cycle (#1467).
     pub fn set_token_sources_available(&self, symbol: &str, count: usize) {
         self.token_sources_available
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(symbol.to_string(), count);
+    }
+
+    /// Record whether `symbol`'s cached price is stale against its configured
+    /// threshold (#1615).
+    pub fn set_token_price_stale(&self, symbol: &str, stale: bool) {
+        self.token_price_stale
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(symbol.to_string(), u8::from(stale));
     }
 
     pub fn record_token_source_outlier_rejection(&self, symbol: &str, token: &str, source: &str) {
@@ -600,6 +611,21 @@ impl Metrics {
             ));
         }
 
+        output.push_str("# HELP oracle_token_price_stale 1 if the token's cached price is older than its stale_after_seconds threshold\n");
+        output.push_str("# TYPE oracle_token_price_stale gauge\n");
+        for (symbol, stale) in self
+            .token_price_stale
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+        {
+            output.push_str(&format!(
+                "oracle_token_price_stale{{symbol=\"{}\"}} {}\n",
+                escape_label_value(symbol),
+                stale
+            ));
+        }
+
         output.push_str("# HELP oracle_submit_failures_total Total number of submit failures\n");
         output.push_str("# TYPE oracle_submit_failures_total counter\n");
         output.push_str(&format!(
@@ -921,6 +947,23 @@ mod tests {
         assert!(output.contains("# TYPE oracle_token_sources_available gauge"));
         assert!(output.contains("oracle_token_sources_available{symbol=\"TBTC\"} 2"));
         assert!(!output.contains("oracle_token_sources_available{symbol=\"TBTC\"} 3"));
+    }
+
+    // #1615 — token-level staleness is exported as a 0/1 gauge.
+    #[test]
+    fn token_price_stale_reports_latest_flag() {
+        let metrics = Metrics::new();
+        metrics.set_token_price_stale("TBTC", true);
+        metrics.set_token_price_stale("TETH", false);
+
+        let output = metrics.to_prometheus("testnet");
+        assert!(output.contains("# TYPE oracle_token_price_stale gauge"));
+        assert!(output.contains("oracle_token_price_stale{symbol=\"TBTC\"} 1"));
+        assert!(output.contains("oracle_token_price_stale{symbol=\"TETH\"} 0"));
+
+        metrics.set_token_price_stale("TBTC", false);
+        let output = metrics.to_prometheus("testnet");
+        assert!(output.contains("oracle_token_price_stale{symbol=\"TBTC\"} 0"));
     }
 }
 

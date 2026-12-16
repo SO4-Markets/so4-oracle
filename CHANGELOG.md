@@ -16,6 +16,10 @@ under `[Unreleased]` (see `AGENTS.md` §3).
 ## [Unreleased]
 
 ### Added
+- Token-level staleness gauge `oracle_token_price_stale{symbol=…}` on `/metrics` (#1615)
+- Per-price-source retry overrides via `SOURCE_RETRY_CONFIG` JSON (#1614)
+- Circuit breaker for repeated price-source failures (`PRICE_SOURCE_BREAKER_THRESHOLD` consecutive failures opens the circuit for 60s) (#1613)
+- Integration test covering concurrent `/health` and `/prices` requests (#1612)
 - `CycleSummary` now returns the pending order/deposit/withdrawal counts to callers. `KeeperCycleTally` carries them into `/metrics` as `oracle_keeper_cycle_pending_keys{kind=…}` and the new `oracle_keeper_cycle_all_failed_total` counter fires when work was pending but nothing succeeded.
 - `/oracle/status` now exposes `last_full_submission` and a per-token `{last_submitted_median, current_median, delta_bps, threshold_bps}` block; `/metrics` adds `oracle_last_full_submission_timestamp_seconds` and `oracle_price_delta_bps{symbol=…}` so a stalled submission heartbeat can be diagnosed.
 - `oracle_build_info{version,commit,rustc,network}` gauge on `/metrics`. The

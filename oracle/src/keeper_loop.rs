@@ -2551,6 +2551,7 @@ mod tests {
             price_loop_interval: Duration::from_millis(50),
             keeper_loop_interval: Duration::from_millis(50),
             price_feed: PriceFeedConfig { tokens: vec![] },
+            source_retry_policies: Default::default(),
         };
         Arc::new(AppState::new(Arc::new(config)))
     }
@@ -2717,6 +2718,7 @@ mod tests {
                     },
                 ],
             },
+            source_retry_policies: Default::default(),
         };
         let state = Arc::new(AppState::new(Arc::new(config)));
 
@@ -2849,6 +2851,7 @@ mod tests {
                     ..Default::default()
                 }],
             },
+            source_retry_policies: Default::default(),
             coinbase_base_url: crate::coinbase::COINBASE_EXCHANGE_RATES_URL.to_string(),
             binance_base_url: crate::binance::BINANCE_TICKER_PRICE_URL.to_string(),
         };
