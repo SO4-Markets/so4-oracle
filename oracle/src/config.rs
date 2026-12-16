@@ -50,6 +50,33 @@ pub const MAX_KEEPER_INDEX: u32 = 255;
 /// boot instead of on every price cycle.
 pub const MIN_PYTH_API_KEY_LEN: usize = 16;
 
+/// Default retry attempts for a single price-source fetch (#1614).
+pub const DEFAULT_SOURCE_RETRY_ATTEMPTS: u32 = 3;
+/// Default base backoff delay (ms) before the first price-source retry (#1614).
+pub const DEFAULT_SOURCE_RETRY_BASE_DELAY_MS: u64 = 100;
+/// Env var holding an optional JSON map of per-source retry overrides (#1614).
+pub const SOURCE_RETRY_CONFIG_KEY: &str = "SOURCE_RETRY_CONFIG";
+
+/// Retry/backoff parameters for one price source (#1614).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceRetryPolicy {
+    /// Maximum fetch attempts including the first call. Range 1 to 10.
+    pub attempts: u32,
+    /// Base backoff delay in milliseconds before the first retry. Range 1 to
+    /// 60_000; the delay doubles each retry up to `MAX_BACKOFF_DELAY_MS`.
+    pub base_delay_ms: u64,
+}
+
+impl Default for SourceRetryPolicy {
+    fn default() -> Self {
+        Self {
+            attempts: DEFAULT_SOURCE_RETRY_ATTEMPTS,
+            base_delay_ms: DEFAULT_SOURCE_RETRY_BASE_DELAY_MS,
+        }
+    }
+}
+
 /// Oracle-specific view of a token feed config.
 /// Re-exports fields from `TokenConfig` for backward compatibility with
 /// the rest of the oracle crate.
@@ -209,9 +236,13 @@ pub struct Config {
     /// Interval between price-feed refresh cycles. Env: `PRICE_LOOP_MS`, default 1000ms.
     pub price_loop_interval: Duration,
     /// Interval between keeper execution cycles. Env: `KEEPER_LOOP_MS`, default 1500ms.
+    /// Valid range: `MIN_LOOP_MS`–`MAX_LOOP_MS` (250–60000 ms).
     pub keeper_loop_interval: Duration,
     /// Token feed configuration (symbols, sources, addresses).
     pub price_feed: PriceFeedConfig,
+    /// Per-price-source retry overrides (#1614). Sources absent from the map
+    /// use [`SourceRetryPolicy::default`]. Parsed from `SOURCE_RETRY_CONFIG`.
+    pub source_retry_policies: std::collections::BTreeMap<String, SourceRetryPolicy>,
     /// Base URL for Coinbase exchange-rate requests. Defaults to the production
     /// endpoint; `COINBASE_BASE_URL` overrides it. Test-only override for
     /// pointing price fetches at a local mock server (#1264).
@@ -405,6 +436,11 @@ impl Config {
         let price_feed = collect_or_default!(
             load_price_feed_config(lookup(ENV_KEY).as_deref()).map_err(EnvError::from),
             PriceFeedConfig { tokens: vec![] }
+        );
+
+        let source_retry_policies = collect_or_default!(
+            load_source_retry_policies(lookup("SOURCE_RETRY_CONFIG").as_deref()),
+            Default::default()
         );
 
         let role_store_contract_id =
@@ -665,17 +701,6 @@ impl Config {
             }
         }
 
-        // Test-only overrides so integration tests that build a Config from the
-        // environment can redirect price sources at a local mock server (#1264).
-        // Blank values fall back to the production constants, as with other
-        // optional variables.
-        let coinbase_base_url = lookup("COINBASE_BASE_URL")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| crate::coinbase::COINBASE_EXCHANGE_RATES_URL.to_string());
-        let binance_base_url = lookup("BINANCE_BASE_URL")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| crate::binance::BINANCE_TICKER_PRICE_URL.to_string());
-
         if !errors.is_empty() {
             return Err(EnvErrors(errors));
         }
@@ -719,9 +744,19 @@ impl Config {
             price_loop_interval,
             keeper_loop_interval,
             price_feed,
+            source_retry_policies,
             coinbase_base_url,
             binance_base_url,
         })
+    }
+
+    /// Retry policy for `source`, falling back to the default when no
+    /// override is configured (#1614).
+    pub fn source_retry_policy(&self, source: &str) -> SourceRetryPolicy {
+        self.source_retry_policies
+            .get(source)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -858,6 +893,44 @@ fn validate_strkey(var: &'static str, value: String, prefix: char) -> Result<Str
 fn load_price_feed_config(raw: Option<&str>) -> Result<PriceFeedConfig, ConfigError> {
     let raw = raw.unwrap_or(include_str!("../../config/tokens.json"));
     parse_price_feed_config(raw)
+}
+
+/// Parse optional `SOURCE_RETRY_CONFIG` JSON: a map of source name to
+/// `{ "attempts": u32, "base_delay_ms": u64 }` (#1614). Absent or empty means
+/// every source uses [`SourceRetryPolicy::default`].
+fn load_source_retry_policies(
+    raw: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, SourceRetryPolicy>, EnvError> {
+    let raw = match raw.map(str::trim) {
+        Some(raw) if !raw.is_empty() => raw,
+        _ => return Ok(Default::default()),
+    };
+    let parsed: std::collections::BTreeMap<String, SourceRetryPolicy> =
+        serde_json::from_str(raw).map_err(|err| EnvError::InvalidVar {
+            var: SOURCE_RETRY_CONFIG_KEY,
+            reason: err.to_string(),
+        })?;
+    for (source, policy) in &parsed {
+        if policy.attempts == 0 || policy.attempts > 10 {
+            return Err(EnvError::InvalidVar {
+                var: SOURCE_RETRY_CONFIG_KEY,
+                reason: format!(
+                    "source '{source}': attempts must be between 1 and 10, got {}",
+                    policy.attempts
+                ),
+            });
+        }
+        if policy.base_delay_ms == 0 || policy.base_delay_ms > 60_000 {
+            return Err(EnvError::InvalidVar {
+                var: SOURCE_RETRY_CONFIG_KEY,
+                reason: format!(
+                    "source '{source}': base_delay_ms must be between 1 and 60000, got {}",
+                    policy.base_delay_ms
+                ),
+            });
+        }
+    }
+    Ok(parsed)
 }
 
 /// Rejects tokens whose freshness window is not longer than one price-feed
@@ -1023,6 +1096,19 @@ pub fn parse_price_feed_config(raw: &str) -> Result<PriceFeedConfig, ConfigError
                  oracle_token_sources_available"
             );
         }
+        // #1553: min_sources equal to the source count leaves no slack for the
+        // outlier filter — rejecting any source fails the cycle.
+        if token.sources.len() >= 2 && token.min_sources == token.sources.len() {
+            tracing::warn!(
+                event = "min_sources_no_outlier_slack",
+                symbol = %token.symbol,
+                min_sources = token.min_sources,
+                sources = token.sources.len(),
+                "min_sources equals the number of configured sources, so the outlier filter \
+                 cannot reject any source without failing the cycle; lower min_sources to \
+                 leave room for outlier rejection"
+            );
+        }
     }
 
     Ok(PriceFeedConfig { tokens })
@@ -1061,6 +1147,7 @@ impl Config {
             price_loop_interval: std::time::Duration::from_secs(10),
             keeper_loop_interval: std::time::Duration::from_secs(10),
             price_feed: PriceFeedConfig { tokens: vec![] },
+            source_retry_policies: Default::default(),
         }
     }
 }
@@ -1494,6 +1581,19 @@ mod tests {
         ));
     }
 
+    /// #1561 - two tokens sharing a symbol are conflicting configs and must be rejected.
+    #[test]
+    fn reject_conflicting_token_configurations() {
+        let json = r#"[
+            {"symbol":"BTC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["binance"],"binance_symbol":"BTCUSDT"},
+            {"symbol":"BTC","stellar_address":"CAJ6BZKGFT47ALGMVFZZGAOXBV2RWIVYVCU4WJCQIURKRNXU346RWVAU","sources":["binance"],"binance_symbol":"ETHUSDT"}
+        ]"#;
+        let err = parse_price_feed_config(json).unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::InvalidToken { ref reason, .. } if reason.contains("duplicate symbol")
+        ));
+    }
     #[test]
     fn accept_min_sources_equal_to_sources_length() {
         let json = r#"[
@@ -1577,7 +1677,6 @@ mod tests {
             (
                 "KEEPER_SECRET_KEY",
                 "SBTINLKVKI6TNGJB3WC34ILDIKSJM5RVLZDCQJ4KLMXENSWCADKVM6CV".to_string(),
-                "SAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRDBNT".to_string(),
             ),
             (
                 "KEEPER_ACCOUNT_ID",
@@ -2167,6 +2266,15 @@ mod tests {
     }
 
     #[test]
+    fn parse_price_feed_config_rejects_zero_stale_after_seconds() {
+        let json = r#"[{"symbol":"TUSDC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["fixed"],"min_sources":1,"fixed_price":"1000000000000000000000000000000","stale_after_seconds":0}]"#;
+
+        let err = parse_price_feed_config(json).unwrap_err();
+
+        assert!(err.to_string().contains("stale_after_seconds"), "{err}");
+    }
+
+    #[test]
     fn parse_price_feed_config_accepts_staleness_at_contract_window_edge() {
         let json = r#"[{"symbol":"TUSDC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["fixed"],"min_sources":1,"fixed_price":"1000000000000000000000000000000","stale_after_seconds":270}]"#;
 
@@ -2299,5 +2407,79 @@ mod tests {
         assert!(balance_gate_disabled(config.min_keeper_balance_xlm));
         assert!(!balance_gate_disabled(DEFAULT_MIN_KEEPER_BALANCE_XLM));
         assert!(!balance_gate_disabled(0.5));
+    }
+
+    // #1569 - boundary values around MAX_TX_FEE_STROOPS.
+    #[test]
+    fn validate_tx_fee_rejects_zero_accepts_one() {
+        assert!(matches!(
+            validate_tx_fee("SET_PRICES_TX_FEE", 0),
+            Err(EnvError::InvalidVar { .. })
+        ));
+        assert_eq!(validate_tx_fee("SET_PRICES_TX_FEE", 1).unwrap(), 1);
+    }
+
+    #[test]
+    fn validate_tx_fee_accepts_max_and_rejects_above_max() {
+        assert_eq!(
+            validate_tx_fee("KEEPER_TX_FEE", MAX_TX_FEE_STROOPS).unwrap(),
+            MAX_TX_FEE_STROOPS
+        );
+        assert_eq!(
+            validate_tx_fee("KEEPER_TX_FEE", MAX_TX_FEE_STROOPS - 1).unwrap(),
+            MAX_TX_FEE_STROOPS - 1
+        );
+        assert!(matches!(
+            validate_tx_fee("KEEPER_TX_FEE", MAX_TX_FEE_STROOPS + 1),
+            Err(EnvError::InvalidVar { .. })
+        ));
+    }
+}
+    #[test]
+    fn config_from_lookup_all_optional_env_vars_unset_uses_defaults() {
+        let mut env = valid_env();
+        for key in [
+            "STELLAR_NETWORK",
+            "BIND_ADDR",
+            "STELLAR_RPC_URL",
+            "HORIZON_URL",
+            "KEEPER_INDEX",
+            "ADMIN_API_TOKEN",
+            "PYTH_API_KEY",
+            "COINBASE_BASE_URL",
+            "BINANCE_BASE_URL",
+            "PYTH_HERMES_URL",
+            "MIN_KEEPER_BALANCE_XLM",
+            "SET_PRICES_TX_FEE",
+            "KEEPER_TX_FEE",
+            "PRICE_LOOP_MS",
+            "KEEPER_LOOP_MS",
+        ] {
+            env.remove(key);
+        }
+
+        let cfg = Config::from_lookup(|key| env.get(key).cloned()).unwrap();
+
+        assert_eq!(cfg.network, Network::Testnet);
+        assert_eq!(cfg.bind_addr, DEFAULT_BIND_ADDR.parse().unwrap());
+        assert_eq!(cfg.stellar_rpc_url, TESTNET_RPC_URL);
+        assert_eq!(cfg.horizon_url, DEFAULT_TESTNET_HORIZON_URL);
+        assert_eq!(cfg.keeper_index, 0);
+        assert!(cfg.admin_api_token.is_none());
+        assert!(cfg.pyth_api_key.is_none());
+        assert_eq!(cfg.coinbase_base_url, COINBASE_EXCHANGE_RATES_URL);
+        assert_eq!(cfg.binance_base_url, BINANCE_TICKER_PRICE_URL);
+        assert_eq!(cfg.pyth_hermes_url, PYTH_HERMES_URL);
+        assert_eq!(cfg.min_keeper_balance_xlm, DEFAULT_MIN_KEEPER_BALANCE_XLM);
+        assert_eq!(cfg.set_prices_tx_fee, DEFAULT_SET_PRICES_TX_FEE);
+        assert_eq!(cfg.keeper_tx_fee, DEFAULT_KEEPER_TX_FEE);
+        assert_eq!(
+            cfg.price_loop_interval,
+            Duration::from_millis(DEFAULT_PRICE_LOOP_MS)
+        );
+        assert_eq!(
+            cfg.keeper_loop_interval,
+            Duration::from_millis(DEFAULT_KEEPER_LOOP_MS)
+        );
     }
 }

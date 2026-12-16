@@ -1126,4 +1126,31 @@ mod tests {
             err
         );
     }
+
+    #[tokio::test]
+    async fn fetch_pyth_price_rejects_stale_publish_time() {
+        use wiremock::matchers::{method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let stale_publish = recent_publish_time() - 3_600;
+        let body = format!(
+            r#"[{{"id":"feed-1","price":{{"price":"4500000000","expo":-8,"conf":"100000","publish_time":{}}}}}]"#,
+            stale_publish
+        );
+
+        Mock::given(method("GET"))
+            .and(query_param("ids[]", "feed-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .mount(&server)
+            .await;
+
+        let err = super::fetch_pyth_price_with_url(&server.uri(), "feed-1", 60, 50)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, PythPriceError::StalePrice { .. }),
+            "expected StalePrice from source with stale publish_time, got {err:?}"
+        );
+    }
 }

@@ -250,6 +250,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
 
     let probes = Router::new()
         .route("/health", get(prices::health))
+        .route("/health/keeper", get(prices::health_keeper))
         .route("/ready", get(prices::ready))
         .layer(axum::middleware::map_response(mark_probe_response));
 
@@ -479,7 +480,7 @@ mod tests {
         let state = Arc::new(AppState::new(config));
         let app = super::build_router(Arc::clone(&state));
 
-        for uri in ["/health", "/ready", "/prices"] {
+        for uri in ["/health", "/health/keeper", "/ready", "/prices"] {
             let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
             app.clone().oneshot(request).await.unwrap();
         }
@@ -488,6 +489,7 @@ mod tests {
         assert!(metrics.contains("route=\"/prices\""), "{metrics}");
         assert!(!metrics.contains("route=\"/health\""), "{metrics}");
         assert!(!metrics.contains("route=\"/ready\""), "{metrics}");
+        assert!(!metrics.contains("route=\"/health/keeper\""), "{metrics}");
     }
 
     // #1459 — the trace layer logs a request at `debug` exactly when its
@@ -501,6 +503,7 @@ mod tests {
 
         for (uri, is_probe) in [
             ("/health", true),
+            ("/health/keeper", true),
             ("/ready", true),
             ("/prices", false),
             ("/metrics", false),

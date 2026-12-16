@@ -485,6 +485,7 @@ async fn cold_start_reads_ready_after_price_and_keeper_loops() {
                 "1000000000000000000000000000000",
             )],
         },
+        source_retry_policies: Default::default(),
     });
 
     let state = Arc::new(AppState::new(config));
