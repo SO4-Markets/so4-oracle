@@ -489,6 +489,22 @@ mod tests {
         assert_eq!(err, BinancePriceError::NetworkError("timeout".to_string()));
     }
 
+    // #1565 — a Binance response body that is not valid JSON must surface as
+    // JsonError (permanent, non-retryable), not panic or be treated as empty.
+    #[test]
+    fn parse_ticker_response_body_malformed_json_returns_error() {
+        let symbols = vec!["BTCUSDT".to_string()];
+        let err = parse_ticker_response_body("not json", &symbols).unwrap_err();
+        assert!(matches!(err, BinancePriceError::JsonError(_)));
+    }
+
+    #[test]
+    fn parse_ticker_response_body_truncated_json_returns_error() {
+        let symbols = vec!["BTCUSDT".to_string()];
+        let err = parse_ticker_response_body(r#"[{"symbol":"BTCUSDT","pri"#, &symbols).unwrap_err();
+        assert!(matches!(err, BinancePriceError::JsonError(_)));
+    }
+
     // ── HTTP-level wiremock tests ─────────────────────────────────────────────
 
     #[tokio::test]
