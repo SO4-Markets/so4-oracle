@@ -171,10 +171,10 @@ impl Metrics {
 
     pub fn record_price_cycle(&self, latency_ms: u64, tokens_ok: usize, tokens_failed: usize) {
         let mut c = self.counters.lock().unwrap_or_else(|p| p.into_inner());
-        c.price_cycle_count += 1;
+        c.price_cycle_count = c.price_cycle_count.saturating_add(1);
         c.price_cycle_latency_ms = latency_ms;
-        c.token_fetch_ok += tokens_ok as u64;
-        c.token_fetch_failures += tokens_failed as u64;
+        c.token_fetch_ok = c.token_fetch_ok.saturating_add(tokens_ok as u64);
+        c.token_fetch_failures = c.token_fetch_failures.saturating_add(tokens_failed as u64);
         let secs = latency_ms as f64 / 1000.0;
         c.price_cycle_duration_sum += secs;
         // Cumulative histogram: increment every bucket whose upper bound >= secs,
@@ -344,6 +344,13 @@ impl Metrics {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+    }
+
+    /// Test-only: seed a counter near `u64::MAX` to cover overflow behaviour.
+    #[cfg(test)]
+    pub fn seed_token_fetch_ok_for_tests(&self, value: u64) {
+        let mut c = self.counters.lock().unwrap_or_else(|p| p.into_inner());
+        c.token_fetch_ok = value;
     }
 
     pub fn to_response(&self) -> MetricsResponse {
@@ -1032,6 +1039,18 @@ mod tests {
         assert!(output.contains("oracle_token_price_stale{symbol=\"TBTC\"} 0"));
     }
 }
+    // #1562 - counters near u64::MAX must saturate, not panic or wrap.
+    #[test]
+    fn counters_saturate_near_u64_max() {
+        let metrics = Metrics::new();
+        metrics.seed_token_fetch_ok_for_tests(u64::MAX - 1);
+        metrics.record_price_cycle(1, 5, 0);
+        assert_eq!(metrics.to_response().token_fetch_ok, u64::MAX);
+
+        metrics.seed_token_fetch_ok_for_tests(u64::MAX);
+        metrics.record_price_cycle(1, 1, 0);
+        assert_eq!(metrics.to_response().token_fetch_ok, u64::MAX);
+    }
 
 #[cfg(test)]
 mod escape_label_value_tests {

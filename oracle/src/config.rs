@@ -1567,6 +1567,19 @@ mod tests {
         ));
     }
 
+    /// #1561 - two tokens sharing a symbol are conflicting configs and must be rejected.
+    #[test]
+    fn reject_conflicting_token_configurations() {
+        let json = r#"[
+            {"symbol":"BTC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["binance"],"binance_symbol":"BTCUSDT"},
+            {"symbol":"BTC","stellar_address":"CAJ6BZKGFT47ALGMVFZZGAOXBV2RWIVYVCU4WJCQIURKRNXU346RWVAU","sources":["binance"],"binance_symbol":"ETHUSDT"}
+        ]"#;
+        let err = parse_price_feed_config(json).unwrap_err();
+        assert!(matches!(
+            err,
+            ConfigError::InvalidToken { ref reason, .. } if reason.contains("duplicate symbol")
+        ));
+    }
     #[test]
     fn accept_min_sources_equal_to_sources_length() {
         let json = r#"[

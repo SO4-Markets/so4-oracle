@@ -476,7 +476,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::{price_delta_bps, RingBuffer};
+    use super::{price_delta_bps, CachedPrice, RingBuffer};
 
     #[test]
     fn price_delta_bps_is_relative_and_handles_zero_and_overflow() {
@@ -510,6 +510,38 @@ mod tests {
         buffer.push(3);
 
         assert_eq!(buffer.iter().count(), 0);
+    }
+
+    // #1563 - i128 min/max/median serialize as decimal strings that round-trip
+    // at i128::MIN, i128::MAX, and zero.
+    #[test]
+    fn cached_price_i128_serialization_round_trips_edge_values() {
+        for (min, max, median) in [
+            (i128::MIN, i128::MAX, 0i128),
+            (i128::MAX, i128::MAX, i128::MAX),
+            (i128::MIN, i128::MIN, i128::MIN),
+            (-1i128, 1i128, 0i128),
+            (0i128, 0i128, 0i128),
+        ] {
+            let price = CachedPrice {
+                token_address: "addr".to_string(),
+                symbol: "BTC".to_string(),
+                display_symbol: "BTC".to_string(),
+                keeper_index: 0,
+                min,
+                max,
+                median,
+                timestamp: 0,
+                ledger_seq: 1,
+                sources_used: vec![],
+                signature: "sig".to_string(),
+            };
+            let json = serde_json::to_string(&price).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["min"].as_str().unwrap().parse::<i128>().unwrap(), min);
+            assert_eq!(value["max"].as_str().unwrap().parse::<i128>().unwrap(), max);
+            assert_eq!(value["median"].as_str().unwrap().parse::<i128>().unwrap(), median);
+        }
     }
 }
 
