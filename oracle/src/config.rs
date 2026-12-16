@@ -1023,6 +1023,19 @@ pub fn parse_price_feed_config(raw: &str) -> Result<PriceFeedConfig, ConfigError
                  oracle_token_sources_available"
             );
         }
+        // #1553: min_sources equal to the source count leaves no slack for the
+        // outlier filter — rejecting any source fails the cycle.
+        if token.sources.len() >= 2 && token.min_sources == token.sources.len() {
+            tracing::warn!(
+                event = "min_sources_no_outlier_slack",
+                symbol = %token.symbol,
+                min_sources = token.min_sources,
+                sources = token.sources.len(),
+                "min_sources equals the number of configured sources, so the outlier filter \
+                 cannot reject any source without failing the cycle; lower min_sources to \
+                 leave room for outlier rejection"
+            );
+        }
     }
 
     Ok(PriceFeedConfig { tokens })
