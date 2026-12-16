@@ -15,3 +15,5 @@ Plan documents carry a `Status:` line at the top (`implemented`, `superseded by 
 or `abandoned`, with the date it was last reviewed). Read anything marked
 historical as background only — what shipped is recorded in
 [CHANGELOG.md](../CHANGELOG.md) and the code.
+
+Code-level constants that the docs refer to (for example the 0.5 XLM `BASE_RESERVE_PER_ENTRY_STROOPS` assumption used by the keeper balance checks) are documented in-place in `oracle/src/keeper.rs`.
