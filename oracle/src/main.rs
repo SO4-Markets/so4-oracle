@@ -25,8 +25,12 @@ async fn main() {
     }
     // `oracle --health-check` is the Docker HEALTHCHECK (#1431), so the
     // runtime image needs no curl. It only probes the running instance.
-    if std::env::args().nth(1).as_deref() == Some("--health-check") {
-        std::process::exit(health_check().await);
+    // `--health-check keeper` probes the keeper loop separately from the
+    // API server (#1616).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--health-check") {
+        let component = args.get(2).map(String::as_str);
+        std::process::exit(health_check(component).await);
     }
     init_tracing();
 
@@ -264,19 +268,24 @@ async fn shutdown_signal(token: CancellationToken) {
     token.cancel();
 }
 
-/// URL the `--health-check` probe calls: `/health` on loopback at the
-/// `BIND_ADDR` port, falling back to the default port when unset or invalid.
-fn health_check_url(bind_addr: Option<&str>) -> String {
+/// URL the `--health-check` probe calls: `/health` (API server) or
+/// `/health/keeper` on loopback at the `BIND_ADDR` port, falling back to the
+/// default port when unset or invalid.
+fn health_check_url(bind_addr: Option<&str>, component: Option<&str>) -> String {
     let port = bind_addr
         .unwrap_or(oracle::config::DEFAULT_BIND_ADDR)
         .parse::<std::net::SocketAddr>()
         .map_or(8080, |addr| addr.port());
-    format!("http://127.0.0.1:{port}/health")
+    let path = match component {
+        Some("keeper") => "/health/keeper",
+        _ => "/health",
+    };
+    format!("http://127.0.0.1:{port}{path}")
 }
 
-/// Exit code for `--health-check`: 0 when `/health` answers 2xx, 1 otherwise.
-async fn health_check() -> i32 {
-    let url = health_check_url(std::env::var("BIND_ADDR").ok().as_deref());
+/// Exit code for `--health-check`: 0 when the probe answers 2xx, 1 otherwise.
+async fn health_check(component: Option<&str>) -> i32 {
+    let url = health_check_url(std::env::var("BIND_ADDR").ok().as_deref(), component);
     match oracle::http::client().get(&url).send().await {
         Ok(response) if response.status().is_success() => 0,
         _ => 1,
@@ -293,14 +302,22 @@ mod tests {
 
     #[test]
     fn health_check_targets_loopback_on_the_bind_port() {
-        assert_eq!(health_check_url(None), "http://127.0.0.1:8080/health");
+        assert_eq!(health_check_url(None, None), "http://127.0.0.1:8080/health");
         assert_eq!(
-            health_check_url(Some("0.0.0.0:9090")),
+            health_check_url(Some("0.0.0.0:9090"), None),
             "http://127.0.0.1:9090/health"
         );
         assert_eq!(
-            health_check_url(Some("not-an-addr")),
+            health_check_url(Some("not-an-addr"), None),
             "http://127.0.0.1:8080/health"
+        );
+    }
+
+    #[test]
+    fn health_check_keeper_targets_keeper_path() {
+        assert_eq!(
+            health_check_url(None, Some("keeper")),
+            "http://127.0.0.1:8080/health/keeper"
         );
     }
 

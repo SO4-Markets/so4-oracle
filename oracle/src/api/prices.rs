@@ -83,6 +83,28 @@ pub async fn health(_state: State<Arc<AppState>>) -> Json<HealthResponse> {
     })
 }
 
+/// Separate keeper-loop health probe so operators can distinguish a stuck
+/// keeper from an unresponsive API server.
+pub async fn health_keeper(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, ApiError> {
+    let cycle = state.cycle_status.read().await;
+    let stale_threshold = state.config.keeper_loop_interval
+        * crate::keeper_loop::KEEPER_STALE_THRESHOLD_MULTIPLIER;
+    let is_stale = cycle
+        .last_keeper_cycle_at
+        .map(|last| last.elapsed().unwrap_or_default() > stale_threshold)
+        .unwrap_or(true);
+    if is_stale {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "keeper_loop_stale",
+        ));
+    }
+    Ok(Json(HealthResponse {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+    }))
+}
+
 pub async fn ready(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, ApiError> {
     // Check price cache has at least one cycle completed
     {
@@ -520,6 +542,23 @@ mod tests {
         mark_cycles(&state, true, false).await;
 
         assert_eq!(ready_error(state).await.message, "keeper_loop_stale");
+    }
+
+    #[tokio::test]
+    async fn health_keeper_reports_ok_when_fresh() {
+        let state = offline_state();
+        mark_cycles(&state, false, true).await;
+
+        let Json(body) = health_keeper(State(state)).await.expect("fresh keeper");
+        assert_eq!(body.status, "ok");
+    }
+
+    #[tokio::test]
+    async fn health_keeper_reports_stale_when_no_cycle() {
+        let state = offline_state();
+        let err = health_keeper(State(state)).await.expect_err("stale keeper");
+        assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err.message, "keeper_loop_stale");
     }
 
     // A fresh cached success is served without any outbound call: the RPC

@@ -321,7 +321,7 @@ async fn poll_until_confirmed(rpc_url: &str, hash: &str) -> Result<u32, SubmitEr
         }
     }
 
-    tracing::warn!(
+    tracing::error!(
         hash,
         "transaction not confirmed after {MAX_POLL_ATTEMPTS} attempts; will check status on next cycle"
     );
@@ -376,7 +376,7 @@ fn poll_backoff_schedule() -> Vec<u64> {
 pub async fn submit_and_poll(rpc_url: &str, signed_xdr: &str) -> Result<u32, SubmitError> {
     let hash = send_transaction_xdr(rpc_url, signed_xdr).await?;
     tracing::Span::current().record("hash", tracing::field::display(&hash));
-    tracing::info!(hash, "transaction submitted");
+    tracing::debug!(hash, "transaction submitted; awaiting confirmation");
     poll_until_confirmed(rpc_url, &hash).await
 }
 
