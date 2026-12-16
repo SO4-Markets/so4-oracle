@@ -216,10 +216,14 @@ async fn concurrent_health_and_prices_requests() {
     for _ in 0..16 {
         let client = client.clone();
         let health_url = health_url.clone();
-        handles.push(tokio::spawn(async move { client.get(&health_url).send().await }));
+        handles.push(tokio::spawn(
+            async move { client.get(&health_url).send().await },
+        ));
         let client = client.clone();
         let prices_url = prices_url.clone();
-        handles.push(tokio::spawn(async move { client.get(&prices_url).send().await }));
+        handles.push(tokio::spawn(
+            async move { client.get(&prices_url).send().await },
+        ));
     }
 
     for handle in handles {

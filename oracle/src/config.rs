@@ -438,7 +438,7 @@ impl Config {
         );
 
         let source_retry_policies = collect_or_default!(
-            load_source_retry_policies(lookup(SOURCE_RETRY_CONFIG_KEY).as_deref()),
+            load_source_retry_policies(lookup("SOURCE_RETRY_CONFIG").as_deref()),
             Default::default()
         );
 
