@@ -204,14 +204,22 @@ fn use_pretty_logs(log_format: Option<&str>) -> bool {
     log_format.is_some_and(|value| value.trim().eq_ignore_ascii_case("pretty"))
 }
 
-fn init_tracing() {
-    let (filter, invalid_rust_log) = match std::env::var("RUST_LOG") {
-        Ok(raw) => match EnvFilter::try_new(&raw) {
+/// Parse RUST_LOG into a subscriber filter. An unset or invalid value falls
+/// back to 'info'; the invalid raw value and parse error are returned so the
+/// caller can log them. Extracted from init_tracing so the fallback is
+/// unit-testable without installing a global subscriber.
+fn rust_log_filter(raw: Option<&str>) -> (EnvFilter, Option<(String, String)>) {
+    match raw {
+        Some(raw) => match EnvFilter::try_new(raw) {
             Ok(filter) => (filter, None),
-            Err(error) => (EnvFilter::new("info"), Some((raw, error))),
+            Err(error) => (EnvFilter::new("info"), Some((raw.to_string(), error.to_string()))),
         },
-        Err(_) => (EnvFilter::new("info"), None),
-    };
+        None => (EnvFilter::new("info"), None),
+    }
+}
+
+fn init_tracing() {
+    let (filter, invalid_rust_log) = rust_log_filter(std::env::var("RUST_LOG").ok().as_deref());
 
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
     if use_pretty_logs(std::env::var("LOG_FORMAT").ok().as_deref()) {
@@ -343,6 +351,27 @@ mod tests {
         assert!(use_pretty_logs(Some(" Pretty ")));
     }
 
+    // #1570 — invalid RUST_LOG must fall back to 'info' and report the parse error.
+    #[test]
+    fn rust_log_filter_falls_back_to_info_on_invalid_value() {
+        let (filter, invalid) = super::rust_log_filter(Some("foo=bar"));
+        assert!(invalid.is_some(), "invalid RUST_LOG must be reported");
+        let (raw, error) = invalid.unwrap();
+        assert_eq!(raw, "foo=bar");
+        assert!(!error.is_empty());
+        // Fallback filter is the 'info' default — not the invalid directive.
+        assert!(!filter.to_string().contains("foo=bar"));
+    }
+
+    #[test]
+    fn rust_log_filter_accepts_valid_and_unset() {
+        let (filter, invalid) = super::rust_log_filter(Some("debug"));
+        assert!(invalid.is_none());
+        assert!(filter.to_string().contains("debug"));
+
+        let (filter, invalid) = super::rust_log_filter(None);
+        assert!(invalid.is_none());
+        assert!(filter.to_string().contains("info"));
     // #1584 — a .env that exists but is malformed must surface as a parse
     // error (warn and continue on the process environment), not look missing.
     #[test]

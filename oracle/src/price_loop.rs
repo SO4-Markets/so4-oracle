@@ -1148,6 +1148,37 @@ mod tests {
         );
     }
 
+    // #1568 — shutdown while a price cycle is mid-flight (RPC call in progress)
+    // must drop the cycle and exit promptly rather than wait it out.
+    #[tokio::test]
+    async fn run_price_loop_exits_promptly_on_shutdown_during_active_cycle() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+            .mount(&mock)
+            .await;
+
+        let mut config = (*shutdown_test_state().config).clone();
+        config.stellar_rpc_url = mock.uri();
+        let state = Arc::new(AppState::new(Arc::new(config)));
+        let state2 = Arc::clone(&state);
+
+        let handle = tokio::spawn(run_price_loop(state2));
+        // Give the loop time to start a cycle and block on the delayed RPC.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        state.shutdown_token.cancel();
+
+        let completed = tokio::time::timeout(Duration::from_millis(500), handle).await;
+        assert!(
+            completed.is_ok(),
+            "run_price_loop must drop an in-flight cycle and exit within 500 ms of shutdown"
+        );
+    }
+
     #[tokio::test]
     async fn fixed_source_builds_signed_cached_price() {
         let token = TokenConfig {
