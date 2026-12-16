@@ -845,6 +845,21 @@ mod tests {
         assert_eq!(result.rejected_sources[0].source, "bad");
     }
 
+    #[test]
+    fn aggregate_prices_with_exactly_min_sources_for_percentile() {
+        // Exactly MIN_SOURCES_FOR_PERCENTILE (3) consistent sources: the
+        // confidence interval must take the percentile branch, not the fallback.
+        let prices = vec![100i128, 200, 300];
+        let sources = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let obs_times = observation_times_for(3, 1000);
+        let result = aggregate_prices(&prices, &sources, &obs_times, 3, 100).unwrap();
+        // 10th: 120, 90th: 280, mid=200, spread=2 (1%): min=118, max=282
+        assert_eq!(result.min, 118);
+        assert_eq!(result.max, 282);
+        assert_eq!(result.median, 200);
+        assert_eq!(result.sources_used.len(), 3);
+    }
+
     // ── Property-style invariants (#528, restored for #1182) ─────────────────
 
     fn names(n: usize) -> Vec<String> {

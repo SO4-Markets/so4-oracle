@@ -60,34 +60,9 @@ pub async fn preflight(config: &Config) -> PreflightResult {
 
 fn check_keeper_key(config: &Config) -> PreflightCheck {
     const NAME: &str = "keeper_account_matches_secret_key";
-    // The secret is decoded once at config load (#1226), so derive the account
-    // id from the cached signing key instead of re-parsing a raw strkey.
-    let derived = match config.keeper_secret_key.as_deref() {
-        Some(key) => Ok(account_id_from_signing_key(key)),
-        None => Err("KEEPER_SECRET_KEY is not configured".to_string()),
-    };
-    let derived = match config.keeper_secret_key.as_ref() {
-        Some(key) => Ok(derive_keeper_account_id(key)),
-        None => Err("KEEPER_SECRET_KEY is not configured".to_string()),
-    };
     // `KEEPER_SECRET_KEY` is decoded once at config load (#1472/1473), so a
-    // missing key is already a boot failure — report it as a hard check here
+    // missing key is already a boot failure - report it as a hard check here
     // rather than parsing the strkey again.
-    let Some(signing_key) = config.keeper_secret_key.as_deref() else {
-        return PreflightCheck {
-            name: NAME,
-            ok: false,
-            hard: true,
-            detail: "KEEPER_SECRET_KEY is not configured".to_string(),
-        };
-    };
-    let raw = signing_key.verifying_key().to_bytes();
-    let public_bytes: [u8; 32] = core::array::from_fn(|i| raw[i]);
-    // `PublicKey::to_string()` returns strkey's fixed-capacity string type;
-    // format! gives us a plain String comparable with Config's field.
-    let account_id = format!("{}", stellar_strkey::ed25519::PublicKey(public_bytes));
-    if account_id == config.keeper_account_id {
-        PreflightCheck {
     let derived = config
         .keeper_secret_key
         .as_ref()
@@ -98,9 +73,6 @@ fn check_keeper_key(config: &Config) -> PreflightCheck {
             ok: true,
             hard: true,
             detail: format!("KEEPER_ACCOUNT_ID matches derived key {account_id}"),
-        }
-    } else {
-        PreflightCheck {
         },
         Some(Ok(account_id)) => PreflightCheck {
             name: NAME,
@@ -110,8 +82,6 @@ fn check_keeper_key(config: &Config) -> PreflightCheck {
                 "KEEPER_ACCOUNT_ID {} does not match KEEPER_SECRET_KEY-derived account {}",
                 config.keeper_account_id, account_id
             ),
-        }
-    }
         },
         Some(Err(error)) => PreflightCheck {
             name: NAME,
@@ -128,16 +98,6 @@ fn check_keeper_key(config: &Config) -> PreflightCheck {
     }
 }
 
-fn account_id_from_signing_key(signing_key: &ed25519_dalek::SigningKey) -> String {
-    let public = stellar_strkey::ed25519::PublicKey(signing_key.verifying_key().to_bytes());
-    // stellar-strkey's `to_string` returns a heapless String; `format!` gives
-    // the owned std String this module's error/details paths expect.
-    format!("{public}")
-fn derive_keeper_account_id(signing_key: &ed25519_dalek::SigningKey) -> String {
-    stellar_strkey::ed25519::PublicKey(signing_key.verifying_key().to_bytes())
-        .to_string()
-        .as_str()
-        .to_string()
 fn derive_keeper_account_id(signing_key: &ed25519_dalek::SigningKey) -> Result<String, String> {
     let strkey = stellar_strkey::ed25519::PublicKey(signing_key.verifying_key().to_bytes());
     Ok(strkey.to_string().as_str().to_string())
@@ -397,4 +357,39 @@ fn parse_bool_from_result(result: &str) -> Result<bool, String> {
         .as_bool()
         .or_else(|| value.get("bool").and_then(|b| b.as_bool()))
         .ok_or_else(|| format!("expected bool value, got: {value}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    // #1560 - RPC-backed checks must report a hard failure when the Stellar RPC is unreachable.
+    #[tokio::test]
+    async fn preflight_reports_rpc_errors_when_stellar_rpc_unreachable() {
+        let mut config = Config::default_for_tests();
+        config.stellar_rpc_url = "http://127.0.0.1:1".to_string();
+        config.oracle_contract_id =
+            "CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO".to_string();
+        config.role_store_contract_id =
+            "CAJ6BZKGFT47ALGMVFZZGAOXBV2RWIVYVCU4WJCQIURKRNXU346RWVAU".to_string();
+
+        let result = preflight(&config).await;
+
+        let contracts = result
+            .checks
+            .iter()
+            .find(|c| c.name == "contracts_deployed")
+            .expect("contracts_deployed check present");
+        assert!(!contracts.ok, "unreachable RPC must fail contracts_deployed");
+        assert!(contracts.hard);
+        assert!(!contracts.detail.is_empty());
+
+        let role = result
+            .checks
+            .iter()
+            .find(|c| c.name == "keeper_holds_order_keeper_role")
+            .expect("role check present");
+        assert!(!role.ok, "unreachable RPC must fail role check");
+    }
 }
