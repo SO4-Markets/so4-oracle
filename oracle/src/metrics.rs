@@ -922,6 +922,44 @@ mod tests {
         assert!(output.contains("oracle_token_sources_available{symbol=\"TBTC\"} 2"));
         assert!(!output.contains("oracle_token_sources_available{symbol=\"TBTC\"} 3"));
     }
+
+    /// #1581 — an observation exactly on a price-cycle bucket bound is
+    /// counted in that bucket (`le` is inclusive).
+    #[test]
+    fn price_cycle_histogram_includes_exact_bucket_boundary() {
+        let m = Metrics::new();
+        // Exactly 0.25 s.
+        m.record_price_cycle(250, 1, 0);
+
+        let prom = m.to_prometheus("testnet");
+        assert!(
+            prom.contains("oracle_price_cycle_duration_seconds_histogram_bucket{le=\"0.25\"} 1"),
+            "le=0.25 must include an exact 0.25 s observation:\n{prom}"
+        );
+        assert!(
+            prom.contains("oracle_price_cycle_duration_seconds_histogram_bucket{le=\"0.5\"} 1"),
+            "cumulative 0.5 bucket must also count it:\n{prom}"
+        );
+    }
+
+    /// #1582 — an observation exactly on a keeper-cycle bucket bound is
+    /// counted in that bucket (`le` is inclusive).
+    #[test]
+    fn keeper_cycle_histogram_includes_exact_bucket_boundary() {
+        let m = Metrics::new();
+        // Exactly 2.5 s.
+        m.record_keeper_cycle(2_500, KeeperCycleTally::default());
+
+        let prom = m.to_prometheus("testnet");
+        assert!(
+            prom.contains("oracle_keeper_cycle_duration_seconds_histogram_bucket{le=\"2.5\"} 1"),
+            "le=2.5 must include an exact 2.5 s observation:\n{prom}"
+        );
+        assert!(
+            prom.contains("oracle_keeper_cycle_duration_seconds_histogram_bucket{le=\"5\"} 1"),
+            "cumulative 5 bucket must also count it:\n{prom}"
+        );
+    }
 }
 
 #[cfg(test)]

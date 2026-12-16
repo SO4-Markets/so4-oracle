@@ -1052,4 +1052,24 @@ mod tests {
             assert_eq!(result.hash, "test_hash");
         }
     }
+
+    /// #1583 — oversized event strings are capped at MAX_EVENT_PREVIEW_LEN
+    /// with an ellipsis; events at or under the cap pass through unchanged.
+    #[test]
+    fn truncate_events_for_log_caps_oversized_event_strings() {
+        let oversized = "x".repeat(MAX_EVENT_PREVIEW_LEN + 40);
+        let at_cap = "y".repeat(MAX_EVENT_PREVIEW_LEN);
+        let events = vec![oversized, at_cap.clone(), "ok".to_string()];
+
+        let out = truncate_events_for_log(&events);
+
+        assert_eq!(out.len(), 3);
+        assert_eq!(
+            out[0],
+            format!("{}…", "x".repeat(MAX_EVENT_PREVIEW_LEN)),
+            "oversized event must be capped with an ellipsis"
+        );
+        assert_eq!(out[1], at_cap, "event at exactly the cap is not truncated");
+        assert_eq!(out[2], "ok");
+    }
 }

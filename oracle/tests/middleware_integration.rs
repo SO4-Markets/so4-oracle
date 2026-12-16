@@ -279,3 +279,69 @@ async fn trace_span_carries_the_request_id_not_an_empty_string() {
         "the trace span's request_id must not be empty:\n{logs}"
     );
 }
+
+/// #1580 — probe routes (`/health`, `/ready`) suppress the info-level
+/// "request completed" log (they log at debug) so a busy probe does not flood
+/// the logs. Non-probe routes still log at info.
+#[tokio::test]
+async fn probe_routes_suppress_info_level_request_completion_log() {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    #[derive(Clone)]
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+        type Writer = CaptureWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_writer(CaptureWriter(Arc::clone(&buf)))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let mock_server = MockServer::start().await;
+    let config = test_config(&mock_server.uri(), "http://127.0.0.1:9");
+    let state = Arc::new(AppState::new(config));
+    let app = build_router(state);
+
+    // Probe routes: info-level "request completed" must be suppressed.
+    for uri in ["/health", "/ready"] {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let _ = app.clone().oneshot(req).await.unwrap();
+    }
+    let logs = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(
+        !logs.contains("request completed"),
+        "probe routes must not emit info-level 'request completed'; got logs:\n{logs}"
+    );
+
+    // Non-probe route: still logs at info.
+    buf.lock().unwrap().clear();
+    let req = Request::builder()
+        .uri("/oracle/status")
+        .body(Body::empty())
+        .unwrap();
+    let _ = app.clone().oneshot(req).await.unwrap();
+    let logs = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("request completed"),
+        "non-probe routes must emit info-level 'request completed'; got logs:\n{logs}"
+    );
+}
