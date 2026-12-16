@@ -97,7 +97,10 @@ pub async fn run_price_loop(state: Arc<AppState>) {
             .keeper_balance_below_min
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            tracing::warn!("keeper balance below minimum; skipping price cycle");
+            tracing::warn!(
+                event = "price_cycle_skipped",
+                "keeper balance below minimum; skipping price cycle"
+            );
             continue;
         }
         tokio::select! {

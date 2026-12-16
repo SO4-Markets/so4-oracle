@@ -294,7 +294,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             |error: tower_http::classify::ServerErrorsFailureClass,
              _latency: Duration,
              _span: &Span| {
-                tracing::error!(%error, "request failed");
+                tracing::error!(event = "request_failed", %error, "request failed");
             },
         );
 
