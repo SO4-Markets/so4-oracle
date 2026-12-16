@@ -1106,4 +1106,29 @@ mod tests {
         let agg = aggregate_prices(&prices, &sources, &obs_times, 1, 500).unwrap();
         assert_eq!(agg.min_observation_time, 10);
     }
+
+    // #1571 — load: aggregate every configured token plus a full
+    // MAX_PRICE_BATCH_SIZE set of tokens, the largest on-chain submission.
+    #[test]
+    fn load_aggregate_prices_for_max_configured_tokens() {
+        let max_tokens = crate::chain::scval::MAX_PRICE_BATCH_SIZE;
+        for i in 0..max_tokens {
+            let sources_count = 1 + (i % 5);
+            let prices: Vec<i128> = (0..sources_count).map(|j| 1_000 + (i + j) as i128).collect();
+            let sources = names(sources_count);
+            let obs_times = observation_times_for(sources_count, 1_000 + i as u64);
+            let result =
+                aggregate_prices(&prices, &sources, &obs_times, 1, 100).unwrap_or_else(|e| {
+                    panic!("token {i} ({} sources) failed to aggregate: {e}", sources_count)
+                });
+            assert!(
+                result.min <= result.median && result.median <= result.max,
+                "token {i}: min {} median {} max {}",
+                result.min,
+                result.median,
+                result.max
+            );
+            assert_eq!(result.sources_used.len(), sources_count);
+        }
+    }
 }

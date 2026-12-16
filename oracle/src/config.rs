@@ -2300,4 +2300,30 @@ mod tests {
         assert!(!balance_gate_disabled(DEFAULT_MIN_KEEPER_BALANCE_XLM));
         assert!(!balance_gate_disabled(0.5));
     }
+
+    // #1569 - boundary values around MAX_TX_FEE_STROOPS.
+    #[test]
+    fn validate_tx_fee_rejects_zero_accepts_one() {
+        assert!(matches!(
+            validate_tx_fee("SET_PRICES_TX_FEE", 0),
+            Err(EnvError::InvalidVar { .. })
+        ));
+        assert_eq!(validate_tx_fee("SET_PRICES_TX_FEE", 1).unwrap(), 1);
+    }
+
+    #[test]
+    fn validate_tx_fee_accepts_max_and_rejects_above_max() {
+        assert_eq!(
+            validate_tx_fee("KEEPER_TX_FEE", MAX_TX_FEE_STROOPS).unwrap(),
+            MAX_TX_FEE_STROOPS
+        );
+        assert_eq!(
+            validate_tx_fee("KEEPER_TX_FEE", MAX_TX_FEE_STROOPS - 1).unwrap(),
+            MAX_TX_FEE_STROOPS - 1
+        );
+        assert!(matches!(
+            validate_tx_fee("KEEPER_TX_FEE", MAX_TX_FEE_STROOPS + 1),
+            Err(EnvError::InvalidVar { .. })
+        ));
+    }
 }
