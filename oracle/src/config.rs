@@ -50,6 +50,33 @@ pub const MAX_KEEPER_INDEX: u32 = 255;
 /// boot instead of on every price cycle.
 pub const MIN_PYTH_API_KEY_LEN: usize = 16;
 
+/// Default retry attempts for a single price-source fetch (#1614).
+pub const DEFAULT_SOURCE_RETRY_ATTEMPTS: u32 = 3;
+/// Default base backoff delay (ms) before the first price-source retry (#1614).
+pub const DEFAULT_SOURCE_RETRY_BASE_DELAY_MS: u64 = 100;
+/// Env var holding an optional JSON map of per-source retry overrides (#1614).
+pub const SOURCE_RETRY_CONFIG_KEY: &str = "SOURCE_RETRY_CONFIG";
+
+/// Retry/backoff parameters for one price source (#1614).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SourceRetryPolicy {
+    /// Maximum fetch attempts including the first call. Range 1 to 10.
+    pub attempts: u32,
+    /// Base backoff delay in milliseconds before the first retry. Range 1 to
+    /// 60_000; the delay doubles each retry up to `MAX_BACKOFF_DELAY_MS`.
+    pub base_delay_ms: u64,
+}
+
+impl Default for SourceRetryPolicy {
+    fn default() -> Self {
+        Self {
+            attempts: DEFAULT_SOURCE_RETRY_ATTEMPTS,
+            base_delay_ms: DEFAULT_SOURCE_RETRY_BASE_DELAY_MS,
+        }
+    }
+}
+
 /// Oracle-specific view of a token feed config.
 /// Re-exports fields from `TokenConfig` for backward compatibility with
 /// the rest of the oracle crate.
@@ -212,6 +239,9 @@ pub struct Config {
     pub keeper_loop_interval: Duration,
     /// Token feed configuration (symbols, sources, addresses).
     pub price_feed: PriceFeedConfig,
+    /// Per-price-source retry overrides (#1614). Sources absent from the map
+    /// use [`SourceRetryPolicy::default`]. Parsed from `SOURCE_RETRY_CONFIG`.
+    pub source_retry_policies: std::collections::BTreeMap<String, SourceRetryPolicy>,
     /// Base URL for Coinbase exchange-rate requests. Defaults to the production
     /// endpoint; `COINBASE_BASE_URL` overrides it. Test-only override for
     /// pointing price fetches at a local mock server (#1264).
@@ -405,6 +435,11 @@ impl Config {
         let price_feed = collect_or_default!(
             load_price_feed_config(lookup(ENV_KEY).as_deref()).map_err(EnvError::from),
             PriceFeedConfig { tokens: vec![] }
+        );
+
+        let source_retry_policies = collect_or_default!(
+            load_source_retry_policies(lookup("SOURCE_RETRY_CONFIG").as_deref()),
+            Default::default()
         );
 
         let role_store_contract_id =
@@ -719,9 +754,19 @@ impl Config {
             price_loop_interval,
             keeper_loop_interval,
             price_feed,
+            source_retry_policies,
             coinbase_base_url,
             binance_base_url,
         })
+    }
+
+    /// Retry policy for `source`, falling back to the default when no
+    /// override is configured (#1614).
+    pub fn source_retry_policy(&self, source: &str) -> SourceRetryPolicy {
+        self.source_retry_policies
+            .get(source)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -858,6 +903,44 @@ fn validate_strkey(var: &'static str, value: String, prefix: char) -> Result<Str
 fn load_price_feed_config(raw: Option<&str>) -> Result<PriceFeedConfig, ConfigError> {
     let raw = raw.unwrap_or(include_str!("../../config/tokens.json"));
     parse_price_feed_config(raw)
+}
+
+/// Parse optional `SOURCE_RETRY_CONFIG` JSON: a map of source name to
+/// `{ "attempts": u32, "base_delay_ms": u64 }` (#1614). Absent or empty means
+/// every source uses [`SourceRetryPolicy::default`].
+fn load_source_retry_policies(
+    raw: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, SourceRetryPolicy>, EnvError> {
+    let raw = match raw.map(str::trim) {
+        Some(raw) if !raw.is_empty() => raw,
+        _ => return Ok(Default::default()),
+    };
+    let parsed: std::collections::BTreeMap<String, SourceRetryPolicy> =
+        serde_json::from_str(raw).map_err(|err| EnvError::InvalidVar {
+            var: SOURCE_RETRY_CONFIG_KEY,
+            reason: err.to_string(),
+        })?;
+    for (source, policy) in &parsed {
+        if policy.attempts == 0 || policy.attempts > 10 {
+            return Err(EnvError::InvalidVar {
+                var: SOURCE_RETRY_CONFIG_KEY,
+                reason: format!(
+                    "source '{source}': attempts must be between 1 and 10, got {}",
+                    policy.attempts
+                ),
+            });
+        }
+        if policy.base_delay_ms == 0 || policy.base_delay_ms > 60_000 {
+            return Err(EnvError::InvalidVar {
+                var: SOURCE_RETRY_CONFIG_KEY,
+                reason: format!(
+                    "source '{source}': base_delay_ms must be between 1 and 60000, got {}",
+                    policy.base_delay_ms
+                ),
+            });
+        }
+    }
+    Ok(parsed)
 }
 
 /// Rejects tokens whose freshness window is not longer than one price-feed
@@ -1061,6 +1144,7 @@ impl Config {
             price_loop_interval: std::time::Duration::from_secs(10),
             keeper_loop_interval: std::time::Duration::from_secs(10),
             price_feed: PriceFeedConfig { tokens: vec![] },
+            source_retry_policies: Default::default(),
         }
     }
 }

@@ -180,3 +180,61 @@ async fn http_get_oracle_status_succeeds_with_valid_token() {
 
     assert_eq!(response.status(), 200);
 }
+
+// #1612 — concurrent requests to /health and /prices must all complete.
+#[tokio::test]
+async fn concurrent_health_and_prices_requests() {
+    let _mock_server = MockServer::start().await;
+    let config = common::test_config(&_mock_server.uri(), &_mock_server.uri());
+    let state = Arc::new(AppState::new(config));
+
+    {
+        let mut cache = state.price_cache.write().await;
+        cache
+            .prices
+            .insert("TUSDC".to_string(), test_cached_price());
+    }
+
+    let app = oracle::api::build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.ok() });
+
+    let client = reqwest::Client::new();
+    let health_url = format!("http://{}/health", addr);
+    let prices_url = format!("http://{}/prices", addr);
+
+    // Warm up so the server is accepting connections.
+    for _ in 0..20 {
+        if client.get(&health_url).send().await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let client = client.clone();
+        let health_url = health_url.clone();
+        handles.push(tokio::spawn(
+            async move { client.get(&health_url).send().await },
+        ));
+        let client = client.clone();
+        let prices_url = prices_url.clone();
+        handles.push(tokio::spawn(
+            async move { client.get(&prices_url).send().await },
+        ));
+    }
+
+    for handle in handles {
+        let response = handle
+            .await
+            .expect("join")
+            .expect("concurrent request should complete");
+        let status = response.status().as_u16();
+        assert!(
+            status == 200 || status == 503,
+            "unexpected status {status} from concurrent request"
+        );
+    }
+}

@@ -16,6 +16,10 @@ under `[Unreleased]` (see `AGENTS.md` §3).
 ## [Unreleased]
 
 ### Added
+- Token-level staleness gauge `oracle_token_price_stale{symbol=…}` on `/metrics` (#1615)
+- Per-price-source retry overrides via `SOURCE_RETRY_CONFIG` JSON (#1614)
+- Circuit breaker for repeated price-source failures (`PRICE_SOURCE_BREAKER_THRESHOLD` consecutive failures opens the circuit for 60s) (#1613)
+- Integration test covering concurrent `/health` and `/prices` requests (#1612)
 - `tokens-schema` CI job that validates `config/tokens.json` against the `TokenConfig` schema (#1600)
 - `/health/keeper` endpoint and `--health-check keeper` CLI probe, providing a separate health check for the keeper loop distinct from the API server's `/health` (#1616)
 - `CycleSummary` now returns the pending order/deposit/withdrawal counts to callers. `KeeperCycleTally` carries them into `/metrics` as `oracle_keeper_cycle_pending_keys{kind=…}` and the new `oracle_keeper_cycle_all_failed_total` counter fires when work was pending but nothing succeeded.
