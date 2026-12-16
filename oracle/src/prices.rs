@@ -1106,4 +1106,17 @@ mod tests {
         let agg = aggregate_prices(&prices, &sources, &obs_times, 1, 500).unwrap();
         assert_eq!(agg.min_observation_time, 10);
     }
+
+    #[test]
+    fn aggregate_prices_with_negative_prices() {
+        // Sources reject negatives upstream, but `aggregate_prices` is pub and
+        // must not panic on a signed i128. Median is the true median; the band
+        // floor is clamped at 0 by `compute_confidence_interval_with_spread`.
+        let prices = vec![-100i128, -99, -98];
+        let obs_times = observation_times_for(3, 1000);
+        let result = aggregate_prices(&prices, &names(3), &obs_times, 1, 500).unwrap();
+        assert_eq!(result.median, -99);
+        assert_eq!(result.min, 0);
+        assert_eq!(result.sources_used.len(), 3);
+    }
 }
