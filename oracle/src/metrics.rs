@@ -108,6 +108,10 @@ pub struct Metrics {
     /// Sources that returned a price for each symbol in the latest price
     /// cycle (#1467), so "down to two sources" is alertable.
     token_sources_available: Mutex<BTreeMap<String, usize>>,
+    /// Per-token staleness flag (1 = stale, 0 = fresh) for monitoring
+    /// dashboards (#1615). Updated every price cycle from the cached price age
+    /// versus the token's `stale_after_seconds` threshold.
+    token_price_stale: Mutex<BTreeMap<String, u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,14 +243,21 @@ impl Metrics {
         Self::stamp(&mut c);
     }
 
-    /// Record that `source`'s price for `symbol`/`token` was excluded by the
-    /// outlier filter during a price cycle (#728).
     /// Record how many sources returned a price for `symbol` this cycle (#1467).
     pub fn set_token_sources_available(&self, symbol: &str, count: usize) {
         self.token_sources_available
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(symbol.to_string(), count);
+    }
+
+    /// Record whether `symbol`'s cached price is stale against its configured
+    /// threshold (#1615).
+    pub fn set_token_price_stale(&self, symbol: &str, stale: bool) {
+        self.token_price_stale
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(symbol.to_string(), u8::from(stale));
     }
 
     pub fn record_token_source_outlier_rejection(&self, symbol: &str, token: &str, source: &str) {
@@ -597,6 +608,21 @@ impl Metrics {
                 "oracle_token_sources_available{{symbol=\"{}\"}} {}\n",
                 escape_label_value(symbol),
                 count
+            ));
+        }
+
+        output.push_str("# HELP oracle_token_price_stale 1 if the token's cached price is older than its stale_after_seconds threshold\n");
+        output.push_str("# TYPE oracle_token_price_stale gauge\n");
+        for (symbol, stale) in self
+            .token_price_stale
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+        {
+            output.push_str(&format!(
+                "oracle_token_price_stale{{symbol=\"{}\"}} {}\n",
+                escape_label_value(symbol),
+                stale
             ));
         }
 
@@ -953,6 +979,57 @@ mod tests {
             ),
             "{output}"
         );
+    /// #1581 — an observation exactly on a price-cycle bucket bound is
+    /// counted in that bucket (`le` is inclusive).
+    #[test]
+    fn price_cycle_histogram_includes_exact_bucket_boundary() {
+        let m = Metrics::new();
+        // Exactly 0.25 s.
+        m.record_price_cycle(250, 1, 0);
+
+        let prom = m.to_prometheus("testnet");
+        assert!(
+            prom.contains("oracle_price_cycle_duration_seconds_histogram_bucket{le=\"0.25\"} 1"),
+            "le=0.25 must include an exact 0.25 s observation:\n{prom}"
+        );
+        assert!(
+            prom.contains("oracle_price_cycle_duration_seconds_histogram_bucket{le=\"0.5\"} 1"),
+            "cumulative 0.5 bucket must also count it:\n{prom}"
+        );
+    }
+
+    /// #1582 — an observation exactly on a keeper-cycle bucket bound is
+    /// counted in that bucket (`le` is inclusive).
+    #[test]
+    fn keeper_cycle_histogram_includes_exact_bucket_boundary() {
+        let m = Metrics::new();
+        // Exactly 2.5 s.
+        m.record_keeper_cycle(2_500, KeeperCycleTally::default());
+
+        let prom = m.to_prometheus("testnet");
+        assert!(
+            prom.contains("oracle_keeper_cycle_duration_seconds_histogram_bucket{le=\"2.5\"} 1"),
+            "le=2.5 must include an exact 2.5 s observation:\n{prom}"
+        );
+        assert!(
+            prom.contains("oracle_keeper_cycle_duration_seconds_histogram_bucket{le=\"5\"} 1"),
+            "cumulative 5 bucket must also count it:\n{prom}"
+        );
+    // #1615 — token-level staleness is exported as a 0/1 gauge.
+    #[test]
+    fn token_price_stale_reports_latest_flag() {
+        let metrics = Metrics::new();
+        metrics.set_token_price_stale("TBTC", true);
+        metrics.set_token_price_stale("TETH", false);
+
+        let output = metrics.to_prometheus("testnet");
+        assert!(output.contains("# TYPE oracle_token_price_stale gauge"));
+        assert!(output.contains("oracle_token_price_stale{symbol=\"TBTC\"} 1"));
+        assert!(output.contains("oracle_token_price_stale{symbol=\"TETH\"} 0"));
+
+        metrics.set_token_price_stale("TBTC", false);
+        let output = metrics.to_prometheus("testnet");
+        assert!(output.contains("oracle_token_price_stale{symbol=\"TBTC\"} 0"));
     }
 }
 

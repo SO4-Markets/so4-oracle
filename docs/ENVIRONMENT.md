@@ -68,6 +68,7 @@ Startup rejects the same contract ID in two of these variables, naming both.
 | `BINANCE_BASE_URL`  |          | Binance ticker-price URL      | Binance base URL. Override in tests to point a real `AppState` at a mock server (#1264). |
 | `PYTH_HERMES_URL`   |          | Hermes latest-price-feeds URL | Pyth Hermes base URL. Override in tests to point a real `AppState` at a mock server (#1264). |
 | `PRICE_FEED_CONFIG` |          | embedded `config/tokens.json` | Inline JSON array of `TokenConfig` entries — not a file path. Use `PRICE_FEED_CONFIG="$(cat tokens.json)"` for a file. |
+| `SOURCE_RETRY_CONFIG` |        | unset (defaults per source)   | Optional JSON map of per-price-source retry overrides (#1614): `{"binance":{"attempts":5,"base_delay_ms":200}}`. `attempts` 1–10; `base_delay_ms` 1–60000. |
 | `PRICE_LOOP_MS`     |          | `1000`                        | Interval between price cycles (ms), 250–60000, and shorter than every token's `stale_after_seconds`.                    |
 | `KEEPER_LOOP_MS`    |          | `1500`                        | Interval between keeper cycles (ms), 250–60000.                                                                       |
 | `COINBASE_BASE_URL` |          | production exchange-rates URL | Test-only override for the Coinbase endpoint; point price fetches at a local mock server.                              |
