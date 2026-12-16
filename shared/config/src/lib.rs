@@ -226,7 +226,7 @@ pub fn parse_token_configs(raw: &str) -> Result<Vec<TokenConfig>, ConfigError> {
                 return Err(ConfigError::InvalidToken {
                     symbol: token.symbol.clone(),
                     reason: format!(
-                        "display_symbol '{display}' must match ^[A-Z0-9][A-Z0-9_.-]{0,15}$"
+                        "display_symbol '{display}' must match ^[A-Z0-9][A-Z0-9_.-]{{0,15}}$"
                     ),
                 });
             }
@@ -592,6 +592,14 @@ mod tests {
             {"symbol":"ETH","stellar_address":"CETH","sources":["coinbase"],"coinbase_symbol":"ETH"}
         ]"#;
         assert!(parse_token_configs(json).is_ok());
+    }
+
+    // #1600 — the committed tokens.json is the price-feed fallback and is
+    // embedded at compile time; it must match this schema.
+    #[test]
+    fn committed_tokens_json_matches_schema() {
+        parse_token_configs(include_str!("../../../config/tokens.json"))
+            .expect("config/tokens.json must match TokenConfig schema");
     }
 }
 

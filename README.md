@@ -15,6 +15,7 @@ so4-oracle  (single statically-deployed binary)
 ├── main.rs            tokio::main → load Config → build AppState → spawn loops → serve axum
 ├── HTTP API (axum + tower-http CORS/trace)
 │     GET /health                      public   liveness
+│     GET /health/keeper               public   keeper loop health
 │     GET /ready                       public   RPC reachable + keeper funded
 │     GET /prices                      public   serves in-memory PriceCache (frontend)
 │     GET /oracle/status               admin    last cycle, balance, per-token state
@@ -254,6 +255,7 @@ to `railway.json`, which is committed to the repo.
 - [docs/README.md](docs/README.md) — index of everything under `docs/`
 - [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) — every environment variable, its default and whether it is required
 - [docs/RUNBOOK.md](docs/RUNBOOK.md) — operator runbook: symptoms, diagnosis, remediation
+- [docs/DISASTER_RECOVERY.md](docs/DISASTER_RECOVERY.md) — disaster recovery procedure
 - [docs/KEEPER_STATE_MACHINE.md](docs/KEEPER_STATE_MACHINE.md) — the keeper failure state machine
 - [docs/RISK_MECHANICS.md](docs/RISK_MECHANICS.md) — design-only reference for the external liquidation/ADL/insurance-fund contracts (not implemented in this service)
 
@@ -262,6 +264,7 @@ to `railway.json`, which is committed to the repo.
 | Endpoint                     | Method | Auth  | Description                                                   |
 | ---------------------------- | ------ | ----- | ------------------------------------------------------------- |
 | `/health`                    | GET    | No    | Liveness check                                                |
+| `/health/keeper`             | GET    | No    | Keeper loop health check                                      |
 | `/ready`                     | GET    | No    | Readiness check (RPC + keeper balance)                        |
 | `/prices`                    | GET    | No    | Current price feeds (CORS-enabled)                            |
 | `/oracle/status`             | GET    | Admin | Oracle status and recent errors                               |

@@ -1053,3 +1053,69 @@ async fn keeper_cycle_does_not_blacklist_order_on_a_single_non_budget_failure() 
         "the consecutive-failure counter advances by one"
     );
 }
+
+/// When every token's price fetch fails, the price cache stays empty and the
+/// keeper cycle must report `prices_stale`, skip `set_prices`, and still
+/// complete without error.
+#[tokio::test]
+async fn keeper_cycle_with_all_tokens_failing_price_fetch_reports_prices_stale() {
+    use oracle::price_loop::run_price_cycle;
+
+    let mock_server = MockServer::start().await;
+
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            match body["method"].as_str().unwrap_or("") {
+                "getLatestLedger" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1,
+                    "result": {"sequence": 12345u32, "id": "abc", "protocolVersion": 22}
+                })),
+                _ => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0", "id": 1, "result": 0
+                })),
+            }
+        })
+        .mount(&mock_server)
+        .await;
+
+    // Every token uses an unsupported source, so every price fetch fails.
+    let tokens = vec![
+        common::bad_token(
+            "FAILA",
+            "CFAILA111111111111111111111111111111111111111111111111",
+        ),
+        common::bad_token(
+            "FAILB",
+            "CFAILB111111111111111111111111111111111111111111111111",
+        ),
+    ];
+    let config = test_config_with_tokens(&mock_server.uri(), "http://127.0.0.1:9", tokens);
+    let state = Arc::new(AppState::new(config));
+
+    // Price cycle: every token fails, so the cache remains empty.
+    run_price_cycle(Arc::clone(&state)).await;
+    assert!(
+        state.price_cache.read().await.prices.is_empty(),
+        "cache must be empty after all price fetches fail"
+    );
+
+    // Keeper cycle: with no fresh prices the cycle reports prices_stale and
+    // skips set_prices / order execution without aborting.
+    let summary = oracle::keeper_loop::run_keeper_cycle(Arc::clone(&state))
+        .await
+        .expect("cycle must not fail when all price fetches failed");
+    assert!(summary.prices_stale, "cycle must report prices_stale");
+    assert_eq!(summary.orders_executed, 0);
+    assert_eq!(summary.errors, 0);
+
+    let requests = mock_server.received_requests().await.unwrap_or_default();
+    let submitted = requests.iter().any(|req| {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        body["method"] == "sendTransaction"
+    });
+    assert!(
+        !submitted,
+        "no transaction should be submitted without prices"
+    );
+}

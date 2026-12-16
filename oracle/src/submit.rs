@@ -321,7 +321,7 @@ async fn poll_until_confirmed(rpc_url: &str, hash: &str) -> Result<u32, SubmitEr
         }
     }
 
-    tracing::warn!(
+    tracing::error!(
         hash,
         "transaction not confirmed after {MAX_POLL_ATTEMPTS} attempts; will check status on next cycle"
     );
@@ -376,7 +376,7 @@ fn poll_backoff_schedule() -> Vec<u64> {
 pub async fn submit_and_poll(rpc_url: &str, signed_xdr: &str) -> Result<u32, SubmitError> {
     let hash = send_transaction_xdr(rpc_url, signed_xdr).await?;
     tracing::Span::current().record("hash", tracing::field::display(&hash));
-    tracing::info!(hash, "transaction submitted");
+    tracing::debug!(hash, "transaction submitted; awaiting confirmation");
     poll_until_confirmed(rpc_url, &hash).await
 }
 
@@ -988,6 +988,27 @@ mod tests {
         assert!(matches!(result, Err(SubmitError::Rpc(_))));
     }
 
+    // A maintenance-mode 503 is retryable, so send_transaction_xdr retries
+    // the full SEND_TRANSACTION_RETRY_ATTEMPTS budget before giving up.
+    #[tokio::test]
+    async fn test_submit_and_poll_handles_maintenance_503_on_send() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("Service Unavailable"))
+            .expect(SEND_TRANSACTION_RETRY_ATTEMPTS as u64)
+            .mount(&mock_server)
+            .await;
+
+        let signed_xdr = "AAAAAA==";
+        let rpc_url = mock_server.uri();
+
+        let result = submit_and_poll(&rpc_url, signed_xdr).await;
+
+        assert!(matches!(result, Err(SubmitError::Rpc(_))));
+    }
+
     // #1023 — a transient network/5xx blip during the initial sendTransaction
     // call is retried rather than aborting the submission immediately.
     #[tokio::test]
@@ -1104,5 +1125,62 @@ mod tests {
             result
         );
         assert_eq!(result.unwrap(), 12345);
+    async fn submit_rejects_when_ledger_sequence_already_expired() {
+        // sendTransaction returns ERROR with a txBadSeq errorResultXdr — the
+        // transaction's sequence number was already consumed.
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "ERROR",
+                "hash": "d8ec9b68780314ffdfdfc2194b1b35dd27d7303c3bceaef6447e31631a1419dc",
+                "errorResultXdr": "AAAAAAAAAGT////7AAAAAA==",
+                "latestLedger": 2553980,
+                "latestLedgerCloseTime": "1700159347"
+            }
+        });
+
+        let mock_server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(body),
+            )
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result = submit_and_poll(&mock_server.uri(), "AAAAAA==").await;
+        match result {
+            Err(SubmitError::Rejected {
+                status,
+                error_result_xdr,
+            }) => {
+                assert_eq!(status, "ERROR");
+                assert_eq!(
+                    error_result_xdr.as_deref(),
+                    Some("AAAAAAAAAGT////7AAAAAA==")
+                );
+            }
+            other => panic!("expected SubmitError::Rejected, got {other:?}"),
+        }
+    /// #1583 — oversized event strings are capped at MAX_EVENT_PREVIEW_LEN
+    /// with an ellipsis; events at or under the cap pass through unchanged.
+    #[test]
+    fn truncate_events_for_log_caps_oversized_event_strings() {
+        let oversized = "x".repeat(MAX_EVENT_PREVIEW_LEN + 40);
+        let at_cap = "y".repeat(MAX_EVENT_PREVIEW_LEN);
+        let events = vec![oversized, at_cap.clone(), "ok".to_string()];
+
+        let out = truncate_events_for_log(&events);
+
+        assert_eq!(out.len(), 3);
+        assert_eq!(
+            out[0],
+            format!("{}…", "x".repeat(MAX_EVENT_PREVIEW_LEN)),
+            "oversized event must be capped with an ellipsis"
+        );
+        assert_eq!(out[1], at_cap, "event at exactly the cap is not truncated");
+        assert_eq!(out[2], "ok");
     }
 }

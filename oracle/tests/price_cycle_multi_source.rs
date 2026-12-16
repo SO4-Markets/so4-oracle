@@ -55,6 +55,7 @@ fn test_state(rpc_url: &str, tokens: Vec<TokenConfig>) -> Arc<AppState> {
         price_loop_interval: Duration::from_millis(1000),
         keeper_loop_interval: Duration::from_millis(1000),
         price_feed: PriceFeedConfig { tokens },
+        source_retry_policies: Default::default(),
     });
     Arc::new(AppState::new(config))
 }
@@ -247,4 +248,59 @@ async fn multi_source_single_source_token_still_works_with_min_sources_1() {
 
     let cache = state.price_cache.read().await;
     assert_eq!(cache.prices.len(), 2, "both tokens cached");
+}
+
+/// Every source of a multi-source token fails in the same cycle. Each source
+/// failure must be recorded individually and the token must not be cached.
+#[tokio::test]
+async fn multi_source_all_sources_failing_records_each_source_separately() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(ledger_ok_response()))
+        .mount(&mock_server)
+        .await;
+
+    // Three sources, all guaranteed to fail: coinbase and binance have no
+    // symbol configured, and the third source is unsupported.
+    let token = TokenConfig {
+        symbol: "TALLFAIL".to_string(),
+        display_symbol: Some("ALLFAIL".to_string()),
+        stellar_address: "CALLFAIL11111111111111111111111111111111111111111111111".to_string(),
+        sources: vec![
+            "coinbase".to_string(),
+            "binance".to_string(),
+            "unsupported_source".to_string(),
+        ],
+        fixed_price: None,
+        binance_symbol: None,
+        coinbase_symbol: None,
+        pyth_feed_id: None,
+        min_sources: 1,
+        max_deviation_bps: 100,
+        stale_after_seconds: 60,
+        submit_threshold_bps: 10,
+        pyth_max_confidence_bps: 100,
+    };
+    let state = test_state(&mock_server.uri(), vec![token]);
+
+    run_price_cycle(Arc::clone(&state)).await;
+
+    let cache = state.price_cache.read().await;
+    assert!(
+        cache.prices.is_empty(),
+        "cache must be empty when all sources fail"
+    );
+
+    let failures = state.failures.lock().await;
+    let source_failures: Vec<_> = failures
+        .iter()
+        .filter(|f| f.operation().starts_with("source:TALLFAIL:"))
+        .collect();
+    assert_eq!(
+        source_failures.len(),
+        3,
+        "each failing source must be recorded separately, got {}",
+        source_failures.len()
+    );
 }
