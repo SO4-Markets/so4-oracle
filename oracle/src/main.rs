@@ -204,6 +204,15 @@ fn use_pretty_logs(log_format: Option<&str>) -> bool {
     log_format.is_some_and(|value| value.trim().eq_ignore_ascii_case("pretty"))
 }
 
+/// Initialises tracing from `RUST_LOG` and `LOG_FORMAT`.
+///
+/// Operators set `RUST_LOG` to a `tracing_subscriber` `EnvFilter` expression
+/// (for example `oracle=debug` or `oracle=debug,tower_http=debug`). Unset or
+/// unparseable values fall back to `info`. See "Log levels (`RUST_LOG`)" in
+/// `oracle/README.md` for operator examples.
+fn init_tracing() {
+    let (filter, invalid_rust_log) = match std::env::var("RUST_LOG") {
+        Ok(raw) => match EnvFilter::try_new(&raw) {
 /// Parse RUST_LOG into a subscriber filter. An unset or invalid value falls
 /// back to 'info'; the invalid raw value and parse error are returned so the
 /// caller can log them. Extracted from init_tracing so the fallback is

@@ -132,7 +132,10 @@ pub async fn run_keeper_loop(state: Arc<AppState>) {
             .keeper_balance_below_min
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            tracing::warn!("keeper balance below minimum; skipping keeper cycle");
+            tracing::warn!(
+                event = "keeper_cycle_skipped",
+                "keeper balance below minimum; skipping keeper cycle"
+            );
             // A skipped cycle is not an idle cycle; don't extend the backoff.
             was_idle = false;
             continue;
