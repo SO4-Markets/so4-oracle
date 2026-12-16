@@ -593,6 +593,14 @@ mod tests {
         ]"#;
         assert!(parse_token_configs(json).is_ok());
     }
+
+    // #1600 — the committed tokens.json is the price-feed fallback and is
+    // embedded at compile time; it must match this schema.
+    #[test]
+    fn committed_tokens_json_matches_schema() {
+        parse_token_configs(include_str!("../../config/tokens.json"))
+            .expect("config/tokens.json must match TokenConfig schema");
+    }
 }
 
 // #872 — duplicate stellar_address (case-insensitive) must be rejected.

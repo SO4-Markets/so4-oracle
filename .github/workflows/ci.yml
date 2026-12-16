@@ -63,6 +63,8 @@ jobs:
   # config/tokens.json is embedded at compile time and is the price-feed
   # fallback when PRICE_FEED_CONFIG is unset. A dedicated job so a bad edit
   # fails with a named check instead of being buried in the full test suite.
+  # Runs shared-config only: that crate owns TokenConfig and depends just on
+  # serde, so this job stays green even if the oracle crate is mid-repair.
   tokens-schema:
     name: tokens.json matches TokenConfig schema
     runs-on: ubuntu-latest
@@ -76,8 +78,12 @@ jobs:
         with:
           workspaces: |
             .
-            oracle
-      - run: cargo test --locked -p oracle --lib embedded_tokens
+            shared/config
+      # No --locked: the committed lockfile is currently out of date with the
+      # manifests (pre-existing; the same failure hits `make test`). This job
+      # only needs to parse tokens.json, so it can refresh the lock in the
+      # runner and still validate the schema.
+      - run: cargo test -p shared-config committed_tokens
 
   # -- MSRV enforcement ---------------------------------------------------
   msrv:
