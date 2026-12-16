@@ -59,6 +59,26 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: bash scripts/check-env-docs.sh
 
+  # -- Token config schema (#1600) --------------------------------------
+  # config/tokens.json is embedded at compile time and is the price-feed
+  # fallback when PRICE_FEED_CONFIG is unset. A dedicated job so a bad edit
+  # fails with a named check instead of being buried in the full test suite.
+  tokens-schema:
+    name: tokens.json matches TokenConfig schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: ${{ env.MSRV }}
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: |
+            .
+            oracle
+      - run: cargo test --locked -p oracle --lib embedded_tokens
+
   # -- MSRV enforcement ---------------------------------------------------
   msrv:
     name: MSRV check
