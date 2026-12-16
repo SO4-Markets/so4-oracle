@@ -16,8 +16,6 @@ struct PriceWithObservationTime {
     observation_time: u64,
 }
 
-const SOURCE_RETRY_ATTEMPTS: u32 = 3;
-const SOURCE_RETRY_BASE_DELAY_MS: u64 = 100;
 const LEDGER_SEQUENCE_RETRY_ATTEMPTS: u32 = 3;
 const LEDGER_SEQUENCE_RETRY_BASE_DELAY_MS: u64 = 100;
 /// Hard cap on a single price cycle — mirrors KEEPER_CYCLE_TIMEOUT_SECS (#781).
@@ -257,7 +255,9 @@ async fn execute_price_cycle(state: Arc<AppState>) -> (usize, usize, usize) {
         for token in &state.config.price_feed.tokens {
             let key = token.lookup_key();
             if let Some(cached) = cache.prices.get(&key) {
-                if cached.is_stale(token.stale_after_seconds, now) {
+                let stale = cached.is_stale(token.stale_after_seconds, now);
+                state.metrics.set_token_price_stale(&token.symbol, stale);
+                if stale {
                     tracing::warn!(
                         symbol = %token.symbol,
                         token = %token.stellar_address,
@@ -271,6 +271,8 @@ async fn execute_price_cycle(state: Arc<AppState>) -> (usize, usize, usize) {
                     // are the ones that MOST need a fresh fetch, so they are only
                     // counted here and still fetched in Phase 2 below.
                 }
+            } else {
+                state.metrics.set_token_price_stale(&token.symbol, true);
             }
         }
     }
@@ -312,6 +314,7 @@ async fn execute_price_cycle(state: Arc<AppState>) -> (usize, usize, usize) {
     for (key, token, result) in results {
         match result {
             Ok(price) => {
+                state.metrics.set_token_price_stale(&token.symbol, false);
                 new_prices.insert(key, price);
                 tokens_ok += 1;
             }
@@ -423,6 +426,22 @@ async fn build_cached_price(
     let mut observation_times = Vec::new();
 
     for source in &token.sources {
+        if state
+            .price_source_breaker
+            .is_open(&token.symbol, source, Instant::now())
+        {
+            tracing::warn!(
+                symbol = %token.symbol,
+                source = %source,
+                "skipping price source: circuit breaker open"
+            );
+            state.metrics.record_token_source_fetch_failure(
+                &token.symbol,
+                &token.stellar_address,
+                source,
+            );
+            continue;
+        }
         match fetch_source_with_retry(
             source,
             token,
@@ -439,11 +458,17 @@ async fn build_cached_price(
         .await
         {
             Ok(price_with_time) => {
+                state
+                    .price_source_breaker
+                    .record_success(&token.symbol, source);
                 prices.push(price_with_time.price);
                 observation_times.push(price_with_time.observation_time);
                 sources.push(source.clone());
             }
             Err(failure) => {
+                state
+                    .price_source_breaker
+                    .record_failure(&token.symbol, source, Instant::now());
                 let error_str = failure.to_string();
                 state.metrics.record_token_source_fetch_failure(
                     &failure.symbol,
@@ -514,6 +539,7 @@ async fn fetch_source_with_retry(
     binance_prices: Option<&std::collections::HashMap<String, i128>>,
     urls: PriceSourceUrls<'_>,
 ) -> Result<PriceWithObservationTime, SourceFailure> {
+    let policy = config.source_retry_policy(source);
     crate::retry::retry_with_backoff(
         || async {
             fetch_source_price(
@@ -528,8 +554,8 @@ async fn fetch_source_with_retry(
             )
             .await
         },
-        SOURCE_RETRY_ATTEMPTS,
-        SOURCE_RETRY_BASE_DELAY_MS,
+        policy.attempts,
+        policy.base_delay_ms,
         MAX_BACKOFF_DELAY_MS,
     )
     .await
@@ -821,6 +847,7 @@ mod tests {
             price_feed: PriceFeedConfig {
                 tokens: vec![token],
             },
+            source_retry_policies: Default::default(),
         };
         Arc::new(AppState::new(Arc::new(config)))
     }
@@ -1097,6 +1124,7 @@ mod tests {
             price_loop_interval: Duration::from_millis(50),
             keeper_loop_interval: Duration::from_millis(50),
             price_feed: PriceFeedConfig { tokens: vec![] },
+            source_retry_policies: Default::default(),
         };
         Arc::new(AppState::new(Arc::new(config)))
     }

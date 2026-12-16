@@ -321,7 +321,7 @@ async fn poll_until_confirmed(rpc_url: &str, hash: &str) -> Result<u32, SubmitEr
         }
     }
 
-    tracing::warn!(
+    tracing::error!(
         hash,
         "transaction not confirmed after {MAX_POLL_ATTEMPTS} attempts; will check status on next cycle"
     );
@@ -376,7 +376,7 @@ fn poll_backoff_schedule() -> Vec<u64> {
 pub async fn submit_and_poll(rpc_url: &str, signed_xdr: &str) -> Result<u32, SubmitError> {
     let hash = send_transaction_xdr(rpc_url, signed_xdr).await?;
     tracing::Span::current().record("hash", tracing::field::display(&hash));
-    tracing::info!(hash, "transaction submitted");
+    tracing::debug!(hash, "transaction submitted; awaiting confirmation");
     poll_until_confirmed(rpc_url, &hash).await
 }
 
@@ -976,6 +976,27 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/"))
             .respond_with(ResponseTemplate::new(500).set_body_string("Internal Server Error"))
+            .expect(SEND_TRANSACTION_RETRY_ATTEMPTS as u64)
+            .mount(&mock_server)
+            .await;
+
+        let signed_xdr = "AAAAAA==";
+        let rpc_url = mock_server.uri();
+
+        let result = submit_and_poll(&rpc_url, signed_xdr).await;
+
+        assert!(matches!(result, Err(SubmitError::Rpc(_))));
+    }
+
+    // A maintenance-mode 503 is retryable, so send_transaction_xdr retries
+    // the full SEND_TRANSACTION_RETRY_ATTEMPTS budget before giving up.
+    #[tokio::test]
+    async fn test_submit_and_poll_handles_maintenance_503_on_send() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("Service Unavailable"))
             .expect(SEND_TRANSACTION_RETRY_ATTEMPTS as u64)
             .mount(&mock_server)
             .await;
