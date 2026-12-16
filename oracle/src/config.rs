@@ -2251,6 +2251,15 @@ mod tests {
     }
 
     #[test]
+    fn parse_price_feed_config_rejects_zero_stale_after_seconds() {
+        let json = r#"[{"symbol":"TUSDC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["fixed"],"min_sources":1,"fixed_price":"1000000000000000000000000000000","stale_after_seconds":0}]"#;
+
+        let err = parse_price_feed_config(json).unwrap_err();
+
+        assert!(err.to_string().contains("stale_after_seconds"), "{err}");
+    }
+
+    #[test]
     fn parse_price_feed_config_accepts_staleness_at_contract_window_edge() {
         let json = r#"[{"symbol":"TUSDC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["fixed"],"min_sources":1,"fixed_price":"1000000000000000000000000000000","stale_after_seconds":270}]"#;
 
