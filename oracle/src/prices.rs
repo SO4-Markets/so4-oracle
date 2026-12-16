@@ -749,6 +749,43 @@ mod tests {
     // error via prices.is_empty() short-circuiting filter_outliers itself
     // rather than via every source being rejected by it.
 
+    // #1567 — the outlier filter can still reject enough sources to push the
+    // survivor count below min_sources. 100 sits inside the 5% cluster
+    // tolerance of the three 104s (400 bps), so all four enter the cluster;
+    // the later per-token filter (max_deviation_bps=100) then rejects 100 as
+    // ~385 bps off the median 104, leaving 3 survivors under min_sources=4.
+    #[test]
+    fn aggregate_prices_fails_when_outlier_filter_drops_below_min_sources() {
+        let sources = names(4);
+        let obs_times = observation_times_for(4, 1000);
+        let err = aggregate_prices(&[100, 104, 104, 104], &sources, &obs_times, 4, 100).unwrap_err();
+        assert!(
+            err.contains("insufficient sources after outlier filtering"),
+            "expected outlier-filter rejection, got: {err}"
+        );
+    }
+
+    // #1567 — filter_outliers never rejects every source: the price at (or
+    // tied for) the median has deviation 0 and always survives.
+    #[test]
+    fn filter_outliers_never_rejects_all_sources() {
+        let cases: Vec<Vec<i128>> = vec![
+            vec![10, 1000, 100_000],
+            vec![100, 100, 100, 10_000],
+            vec![1, 2, 3, 4, 5, 1_000_000],
+            vec![50, 50],
+            vec![42],
+        ];
+        for prices in cases {
+            let sources = names(prices.len());
+            let result = filter_outliers(&prices, &sources, 500);
+            assert!(
+                !result.filtered_prices.is_empty(),
+                "all sources rejected for {prices:?}"
+            );
+        }
+    }
+
     #[test]
     fn test_issue_380_explicit_percentile_validation() {
         // Input of 3 sources
