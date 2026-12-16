@@ -324,4 +324,44 @@ mod tests {
         let err = check_keeper_balance(&cfg, &below_min).await.unwrap_err();
         assert!(matches!(err, RpcError::NetworkError(_)));
     }
+
+    /// Transient RPC failure then recovery: a failed check must not stick the
+    /// below-min flag, and the next successful check must return Ok (#1607).
+    #[tokio::test]
+    async fn check_keeper_balance_recovers_after_transient_rpc_failure() {
+        use wiremock::matchers::path;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/accounts/GKEEPER"))
+            .respond_with(ResponseTemplate::new(500))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/accounts/GKEEPER"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "balances": [{"asset_type": "native", "balance": "20.0000000"}]
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg = KeeperBalanceConfig {
+            horizon_url: server.uri(),
+            account_id: "GKEEPER".to_string(),
+            min_balance_xlm: 10.0,
+        };
+
+        let below_min = Arc::new(AtomicBool::new(false));
+        let err = check_keeper_balance(&cfg, &below_min).await.unwrap_err();
+        assert!(matches!(
+            err,
+            RpcError::HttpError { status: 500, .. }
+        ));
+        assert!(!below_min.load(Ordering::Relaxed));
+
+        let balance = check_keeper_balance(&cfg, &below_min).await.unwrap();
+        assert_eq!(balance.total_stroops, 200_000_000);
+        assert!(!below_min.load(Ordering::Relaxed));
+    }
 }
