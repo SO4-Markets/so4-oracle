@@ -700,17 +700,6 @@ impl Config {
             }
         }
 
-        // Test-only overrides so integration tests that build a Config from the
-        // environment can redirect price sources at a local mock server (#1264).
-        // Blank values fall back to the production constants, as with other
-        // optional variables.
-        let coinbase_base_url = lookup("COINBASE_BASE_URL")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| crate::coinbase::COINBASE_EXCHANGE_RATES_URL.to_string());
-        let binance_base_url = lookup("BINANCE_BASE_URL")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| crate::binance::BINANCE_TICKER_PRICE_URL.to_string());
-
         if !errors.is_empty() {
             return Err(EnvErrors(errors));
         }
@@ -1661,7 +1650,6 @@ mod tests {
             (
                 "KEEPER_SECRET_KEY",
                 "SBTINLKVKI6TNGJB3WC34ILDIKSJM5RVLZDCQJ4KLMXENSWCADKVM6CV".to_string(),
-                "SAIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRCEIRDBNT".to_string(),
             ),
             (
                 "KEEPER_ACCOUNT_ID",
@@ -2392,5 +2380,53 @@ mod tests {
         assert!(balance_gate_disabled(config.min_keeper_balance_xlm));
         assert!(!balance_gate_disabled(DEFAULT_MIN_KEEPER_BALANCE_XLM));
         assert!(!balance_gate_disabled(0.5));
+    }
+
+    #[test]
+    fn config_from_lookup_all_optional_env_vars_unset_uses_defaults() {
+        let mut env = valid_env();
+        for key in [
+            "STELLAR_NETWORK",
+            "BIND_ADDR",
+            "STELLAR_RPC_URL",
+            "HORIZON_URL",
+            "KEEPER_INDEX",
+            "ADMIN_API_TOKEN",
+            "PYTH_API_KEY",
+            "COINBASE_BASE_URL",
+            "BINANCE_BASE_URL",
+            "PYTH_HERMES_URL",
+            "MIN_KEEPER_BALANCE_XLM",
+            "SET_PRICES_TX_FEE",
+            "KEEPER_TX_FEE",
+            "PRICE_LOOP_MS",
+            "KEEPER_LOOP_MS",
+        ] {
+            env.remove(key);
+        }
+
+        let cfg = Config::from_lookup(|key| env.get(key).cloned()).unwrap();
+
+        assert_eq!(cfg.network, Network::Testnet);
+        assert_eq!(cfg.bind_addr, DEFAULT_BIND_ADDR.parse().unwrap());
+        assert_eq!(cfg.stellar_rpc_url, TESTNET_RPC_URL);
+        assert_eq!(cfg.horizon_url, DEFAULT_TESTNET_HORIZON_URL);
+        assert_eq!(cfg.keeper_index, 0);
+        assert!(cfg.admin_api_token.is_none());
+        assert!(cfg.pyth_api_key.is_none());
+        assert_eq!(cfg.coinbase_base_url, COINBASE_EXCHANGE_RATES_URL);
+        assert_eq!(cfg.binance_base_url, BINANCE_TICKER_PRICE_URL);
+        assert_eq!(cfg.pyth_hermes_url, PYTH_HERMES_URL);
+        assert_eq!(cfg.min_keeper_balance_xlm, DEFAULT_MIN_KEEPER_BALANCE_XLM);
+        assert_eq!(cfg.set_prices_tx_fee, DEFAULT_SET_PRICES_TX_FEE);
+        assert_eq!(cfg.keeper_tx_fee, DEFAULT_KEEPER_TX_FEE);
+        assert_eq!(
+            cfg.price_loop_interval,
+            Duration::from_millis(DEFAULT_PRICE_LOOP_MS)
+        );
+        assert_eq!(
+            cfg.keeper_loop_interval,
+            Duration::from_millis(DEFAULT_KEEPER_LOOP_MS)
+        );
     }
 }

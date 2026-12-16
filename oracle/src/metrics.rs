@@ -949,6 +949,36 @@ mod tests {
         assert!(!output.contains("oracle_token_sources_available{symbol=\"TBTC\"} 3"));
     }
 
+    #[test]
+    fn duplicate_metric_names_are_emitted_once_with_accumulated_value() {
+        let metrics = Metrics::new();
+        metrics.record_price_cycle(10, 1, 0);
+        metrics.record_price_cycle(20, 1, 0);
+        metrics.record_token_source_fetch_failure("XLM", "CXLM", "pyth");
+        metrics.record_token_source_fetch_failure("XLM", "CXLM", "pyth");
+
+        let output = metrics.to_prometheus("testnet");
+        assert_eq!(output.matches("# HELP oracle_price_cycles_total").count(), 1);
+        assert_eq!(output.matches("# TYPE oracle_price_cycles_total").count(), 1);
+        assert_eq!(
+            output
+                .matches("# HELP oracle_token_source_fetch_failures_total")
+                .count(),
+            1
+        );
+        assert_eq!(
+            output
+                .matches("# TYPE oracle_token_source_fetch_failures_total")
+                .count(),
+            1
+        );
+        assert!(output.contains("oracle_price_cycles_total 2"), "{output}");
+        assert!(
+            output.contains(
+                "oracle_token_source_fetch_failures_total{symbol=\"XLM\",token=\"CXLM\",source=\"pyth\"} 2"
+            ),
+            "{output}"
+        );
     /// #1581 — an observation exactly on a price-cycle bucket bound is
     /// counted in that bucket (`le` is inclusive).
     #[test]

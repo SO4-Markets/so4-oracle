@@ -1074,6 +1074,46 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn submit_rejects_when_ledger_sequence_already_expired() {
+        // sendTransaction returns ERROR with a txBadSeq errorResultXdr — the
+        // transaction's sequence number was already consumed.
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "ERROR",
+                "hash": "d8ec9b68780314ffdfdfc2194b1b35dd27d7303c3bceaef6447e31631a1419dc",
+                "errorResultXdr": "AAAAAAAAAGT////7AAAAAA==",
+                "latestLedger": 2553980,
+                "latestLedgerCloseTime": "1700159347"
+            }
+        });
+
+        let mock_server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(body),
+            )
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result = submit_and_poll(&mock_server.uri(), "AAAAAA==").await;
+        match result {
+            Err(SubmitError::Rejected {
+                status,
+                error_result_xdr,
+            }) => {
+                assert_eq!(status, "ERROR");
+                assert_eq!(
+                    error_result_xdr.as_deref(),
+                    Some("AAAAAAAAAGT////7AAAAAA==")
+                );
+            }
+            other => panic!("expected SubmitError::Rejected, got {other:?}"),
+        }
     /// #1583 — oversized event strings are capped at MAX_EVENT_PREVIEW_LEN
     /// with an ellipsis; events at or under the cap pass through unchanged.
     #[test]
