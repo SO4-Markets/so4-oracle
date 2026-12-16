@@ -1075,6 +1075,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_submit_and_poll_handles_duplicate_send() {
+        let mock_server = MockServer::start().await;
+
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let request_count = AtomicUsize::new(0);
+
+        // DUPLICATE means the transaction is already in flight; submit_and_poll
+        // must still poll by the returned hash and confirm.
+        let send_response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "DUPLICATE",
+                "hash": "abc123def456"
+            }
+        });
+
+        let get_response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "SUCCESS",
+                "ledger": 12345
+            }
+        });
+
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(move |_: &wiremock::Request| {
+                let count = request_count.fetch_add(1, Ordering::SeqCst);
+                if count == 0 {
+                    ResponseTemplate::new(200).set_body_json(send_response.clone())
+                } else {
+                    ResponseTemplate::new(200).set_body_json(get_response.clone())
+                }
+            })
+            .mount(&mock_server)
+            .await;
+
+        let signed_xdr = "AAAAAA==";
+        let rpc_url = mock_server.uri();
+
+        let result = submit_and_poll(&rpc_url, signed_xdr).await;
+
+        assert!(
+            result.is_ok(),
+            "Expected Ok for DUPLICATE send, got: {:?}",
+            result
+        );
+        assert_eq!(result.unwrap(), 12345);
     async fn submit_rejects_when_ledger_sequence_already_expired() {
         // sendTransaction returns ERROR with a txBadSeq errorResultXdr — the
         // transaction's sequence number was already consumed.
