@@ -26,6 +26,7 @@ are throttled with `429`. Query parameters and response shapes:
 | Endpoint                     | Method | Auth   | Query parameters                          | Response                                                                 |
 | ---------------------------- | ------ | ------ | ----------------------------------------- | ------------------------------------------------------------------------ |
 | `/health`                    | GET    | public | —                                         | `{"status":"ok","version":"<semver>"}`                                    |
+| `/health/keeper`             | GET    | public | —                                         | same body as `/health`; `503 {"error":"keeper_loop_stale"}` when the keeper loop is stale |
 | `/ready`                     | GET    | public | —                                         | same body as `/health`; `503` until the first price fetch succeeds        |
 | `/prices`                    | GET    | public | —                                         | array of `CachedPrice` objects from the in-memory cache; `503 {"error":"no_prices"}` before the first cycle |
 | `/oracle/status`             | GET    | admin  | —                                         | `OracleStatusResponse`: last cycle timings and per-token price state      |
