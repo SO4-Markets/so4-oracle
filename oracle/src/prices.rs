@@ -1159,6 +1159,30 @@ mod tests {
         assert_eq!(agg.min_observation_time, 10);
     }
 
+    /// A source returning a zero price must not poison the aggregation (#1606).
+    #[test]
+    fn zero_price_source_is_rejected() {
+        let sources = vec![
+            "binance".to_string(),
+            "coinbase".to_string(),
+            "broken".to_string(),
+        ];
+        let obs_times = observation_times_for(3, 1000);
+        let result = aggregate_prices(&[100, 101, 0], &sources, &obs_times, 2, 500).unwrap();
+        assert_eq!(result.sources_used, vec!["binance", "coinbase"]);
+        assert_eq!(result.rejected_sources.len(), 1);
+        assert_eq!(result.rejected_sources[0].source, "broken");
+        assert_eq!(result.rejected_sources[0].price, 0);
+    }
+
+    /// All-zero prices: median is zero so every deviation is infinite and
+    /// every source is rejected as an outlier (#1606).
+    #[test]
+    fn all_zero_prices_fail_aggregation() {
+        let sources = names(3);
+        let obs_times = observation_times_for(3, 1000);
+        let err = aggregate_prices(&[0, 0, 0], &sources, &obs_times, 1, 500).unwrap_err();
+        assert!(err.contains("insufficient sources after outlier filtering"));
     #[test]
     fn aggregate_prices_with_negative_prices() {
         // Sources reject negatives upstream, but `aggregate_prices` is pub and

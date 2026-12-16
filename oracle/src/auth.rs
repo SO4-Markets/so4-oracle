@@ -43,4 +43,12 @@ mod tests {
     fn constant_time_eq_empty_slices_are_equal() {
         assert!(constant_time_eq(b"", b""));
     }
+
+    /// Empty Authorization header token must not authenticate (#1605).
+    #[test]
+    fn empty_authorization_token_is_rejected() {
+        let expected = b"admin-super-secret-token-1234567890ab";
+        assert!(!constant_time_eq(b"", expected));
+        assert!(!constant_time_eq(expected, b""));
+    }
 }
