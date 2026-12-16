@@ -51,7 +51,10 @@ impl crate::retry::Retryable for BinancePriceError {
 #[derive(Debug, Deserialize)]
 pub struct BinanceTickerEntry {
     pub symbol: String,
-    pub price: String,
+    #[serde(default)]
+    pub price: Option<String>,
+    #[serde(rename = "askPrice", default)]
+    pub ask_price: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -76,7 +79,17 @@ pub fn parse_ticker_response_body(
     for symbol in symbols {
         let maybe = entries.iter().find(|entry| entry.symbol == *symbol);
         if let Some(found) = maybe {
-            let scaled = parse_price_to_precision(&found.price)?;
+            let price_str = found
+                .price
+                .as_deref()
+                .or(found.ask_price.as_deref())
+                .ok_or_else(|| {
+                    BinancePriceError::PriceParseError(format!(
+                        "missing price field for symbol {}",
+                        found.symbol
+                    ))
+                })?;
+            let scaled = parse_price_to_precision(price_str)?;
             results.push((found.symbol.clone(), scaled));
         }
     }
@@ -373,6 +386,23 @@ mod tests {
     }
 
     #[test]
+    fn parse_ticker_response_rejects_missing_price() {
+        let body = r#"[{"symbol":"BTCUSDT"}]"#;
+        let symbols = vec!["BTCUSDT".to_string()];
+        let err = parse_ticker_response_body(body, &symbols).unwrap_err();
+        assert!(matches!(err, BinancePriceError::PriceParseError(_)));
+    }
+
+    #[test]
+    fn parse_ticker_response_falls_back_to_ask_price() {
+        let body = r#"[{"symbol":"BTCUSDT","askPrice":"100.25"}]"#;
+        let symbols = vec!["BTCUSDT".to_string()];
+        let parsed = parse_ticker_response_body(body, &symbols).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1, 100 * FLOAT_PRECISION + 25 * (FLOAT_PRECISION / 100));
+    }
+
+    #[test]
     fn parse_price_rejects_multiple_dots() {
         let err = parse_price_to_precision("1.2.3").unwrap_err();
         assert!(matches!(err, BinancePriceError::PriceParseError(_)));
@@ -457,6 +487,22 @@ mod tests {
         let symbols = vec!["BTCUSDT".to_string()];
         let err = parse_ticker_http_result(Err("timeout".to_string()), &symbols).unwrap_err();
         assert_eq!(err, BinancePriceError::NetworkError("timeout".to_string()));
+    }
+
+    // #1565 — a Binance response body that is not valid JSON must surface as
+    // JsonError (permanent, non-retryable), not panic or be treated as empty.
+    #[test]
+    fn parse_ticker_response_body_malformed_json_returns_error() {
+        let symbols = vec!["BTCUSDT".to_string()];
+        let err = parse_ticker_response_body("not json", &symbols).unwrap_err();
+        assert!(matches!(err, BinancePriceError::JsonError(_)));
+    }
+
+    #[test]
+    fn parse_ticker_response_body_truncated_json_returns_error() {
+        let symbols = vec!["BTCUSDT".to_string()];
+        let err = parse_ticker_response_body(r#"[{"symbol":"BTCUSDT","pri"#, &symbols).unwrap_err();
+        assert!(matches!(err, BinancePriceError::JsonError(_)));
     }
 
     // ── HTTP-level wiremock tests ─────────────────────────────────────────────

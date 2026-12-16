@@ -725,6 +725,38 @@ mod tests {
         ));
     }
 
+    // #1566 — when the response body reports a different currency than the one
+    // requested, fetch must surface CurrencyMismatch (non-retryable) end to end.
+    #[tokio::test]
+    async fn fetch_spot_price_currency_mismatch_returns_error() {
+        use wiremock::matchers::{method, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let body = r#"{
+            "data": {
+                "currency": "ETH",
+                "rates": { "USD": "3000.0" }
+            }
+        }"#;
+
+        Mock::given(method("GET"))
+            .and(query_param("currency", "BTC"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .mount(&server)
+            .await;
+
+        let base_url = format!("{}/", server.uri());
+        let err = super::fetch_spot_price_with_url(&base_url, "BTC")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CoinbasePriceError::CurrencyMismatch { expected, got }
+            if expected == "BTC" && got == "ETH"
+        ));
+    }
+
     /// #706 / #1264 — the production `COINBASE_EXCHANGE_RATES_URL` ends in
     /// `?currency=`. That suffix is trimmed and the currency is sent as a
     /// real query parameter. The request shape no longer depends on whether

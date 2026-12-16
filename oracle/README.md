@@ -26,6 +26,7 @@ are throttled with `429`. Query parameters and response shapes:
 | Endpoint                     | Method | Auth   | Query parameters                          | Response                                                                 |
 | ---------------------------- | ------ | ------ | ----------------------------------------- | ------------------------------------------------------------------------ |
 | `/health`                    | GET    | public | —                                         | `{"status":"ok","version":"<semver>"}`                                    |
+| `/health/keeper`             | GET    | public | —                                         | same body as `/health`; `503 {"error":"keeper_loop_stale"}` when the keeper loop is stale |
 | `/ready`                     | GET    | public | —                                         | same body as `/health`; `503` until the first price fetch succeeds        |
 | `/prices`                    | GET    | public | —                                         | array of `CachedPrice` objects from the in-memory cache; `503 {"error":"no_prices"}` before the first cycle |
 | `/oracle/status`             | GET    | admin  | —                                         | `OracleStatusResponse`: last cycle timings and per-token price state      |
@@ -100,6 +101,24 @@ until the first cycle of each type completes. `status` is always `"ok"` on
 the `/health` path; use `/ready` for a liveness check that returns `503`
 while the initial price fetch is still pending.
 
+## Log levels (`RUST_LOG`)
+
+Operators control verbosity with `RUST_LOG`, a `tracing_subscriber`
+`EnvFilter` expression. Unset falls back to `info`; an unparseable value also
+falls back to `info` and logs a warning naming the bad value.
+
+| Goal | Example |
+| ---- | ------- |
+| Default production level | unset, or `RUST_LOG=info` |
+| Debug just this crate | `RUST_LOG=oracle=debug` |
+| Debug oracle plus a dependency | `RUST_LOG=oracle=debug,tower_http=debug` |
+| Quiet everything except errors | `RUST_LOG=error` |
+| Filter by target path | `RUST_LOG=oracle::keeper_loop=debug` |
+
+`LOG_FORMAT=pretty` switches to human-readable output for local development;
+anything else (including unset) keeps JSON for log pipelines. Full variable
+reference: [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md).
+
 ## Log Events
 
 Log lines that alerts or dashboards key on carry a stable `event` field, so
@@ -112,10 +131,13 @@ breaking change for whoever alerts on it.
 | `price_cycle_complete`     | info  | A price cycle finished (`tokens_ok`/`tokens_failed`/...)   |
 | `price_cycle_timeout`      | error | A price cycle exceeded its time budget                     |
 | `price_cycle_aborted`      | error | Ledger sequence fetch failed; the cycle did not run        |
+| `price_cycle_skipped`      | warn  | A price cycle was skipped (keeper balance below minimum)   |
 | `keeper_cycle_complete`    | info  | A keeper cycle finished, with per-kind execution counts    |
 | `keeper_cycle_failed`      | error | A keeper cycle returned an error                           |
+| `keeper_cycle_skipped`     | warn  | A keeper cycle was skipped (keeper balance below minimum)  |
 | `keeper_balance_low`       | error | Keeper spendable balance dropped below the minimum         |
 | `keeper_balance_still_low` | debug | Balance is still below the minimum (repeat check)          |
 | `keeper_balance_recovered` | info  | Balance went back above the minimum                        |
 | `admin_auth_failure`       | warn  | An admin route was called with a missing or wrong token    |
 | `retry_attempt_failed`     | warn  | One attempt inside `retry_with_backoff` failed             |
+| `request_failed`           | error | An HTTP request to this service failed after the handler   |

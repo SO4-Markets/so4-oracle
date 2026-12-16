@@ -311,6 +311,76 @@ mod tests {
         assert!(matches!(err, RpcError::BalanceBelowMinimum { .. }));
     }
 
+    /// #1556 — spendable balance exactly at the minimum is acceptable;
+    /// one stroop below is not. Exercises `check_keeper_balance` end-to-end.
+    #[tokio::test]
+    async fn check_keeper_balance_at_exactly_minimum_threshold() {
+        use wiremock::matchers::path;
+
+        // 10 XLM spendable with 0 subentries: total = min + reserve = 11 XLM.
+        let reserve = reserve_stroops(0);
+        let at_min_total = 100_000_000 + reserve; // 10 XLM + 1 XLM reserve
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/accounts/GKEEPER"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "balances": [{
+                    "asset_type": "native",
+                    "balance": format!("{:.7}", at_min_total as f64 / 10_000_000.0)
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg = KeeperBalanceConfig {
+            horizon_url: server.uri(),
+            account_id: "GKEEPER".to_string(),
+            min_balance_xlm: 10.0,
+        };
+
+        let below_min = Arc::new(AtomicBool::new(false));
+        let balance = check_keeper_balance(&cfg, &below_min)
+            .await
+            .expect("spendable exactly at minimum must be accepted");
+        assert_eq!(balance.spendable_stroops, 100_000_000);
+        assert!(!below_min.load(Ordering::Relaxed));
+    }
+
+    /// #1556 — one stroop below the minimum is a hard failure.
+    #[tokio::test]
+    async fn check_keeper_balance_one_stroop_below_minimum() {
+        use wiremock::matchers::path;
+
+        let reserve = reserve_stroops(0);
+        let one_short_total = 99_999_999 + reserve;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/accounts/GKEEPER"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "balances": [{
+                    "asset_type": "native",
+                    "balance": format!("{:.7}", one_short_total as f64 / 10_000_000.0)
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg = KeeperBalanceConfig {
+            horizon_url: server.uri(),
+            account_id: "GKEEPER".to_string(),
+            min_balance_xlm: 10.0,
+        };
+
+        let below_min = Arc::new(AtomicBool::new(false));
+        let err = check_keeper_balance(&cfg, &below_min)
+            .await
+            .expect_err("one stroop below minimum must be rejected");
+        assert!(matches!(err, RpcError::BalanceBelowMinimum { .. }));
+        assert!(below_min.load(Ordering::Relaxed));
+    }
+
     /// Horizon unreachable returns NetworkError.
     #[tokio::test]
     async fn check_keeper_balance_horizon_unreachable_returns_network_error() {

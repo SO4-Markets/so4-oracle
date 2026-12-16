@@ -132,7 +132,10 @@ pub async fn run_keeper_loop(state: Arc<AppState>) {
             .keeper_balance_below_min
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            tracing::warn!("keeper balance below minimum; skipping keeper cycle");
+            tracing::warn!(
+                event = "keeper_cycle_skipped",
+                "keeper balance below minimum; skipping keeper cycle"
+            );
             // A skipped cycle is not an idle cycle; don't extend the backoff.
             was_idle = false;
             continue;
@@ -271,19 +274,15 @@ pub struct CycleSummary {
     pub orders_executed: usize,
     pub deposits_executed: usize,
     pub withdrawals_executed: usize,
-    /// Pending work discovered at the start of the cycle, before any gating or
-    /// execution. Returning it lets callers distinguish "nothing was pending"
-    /// from "work was pending but none of it succeeded" (#1267).
+    /// Pending keys found at the start of the cycle, before any execution was
+    /// attempted. These distinguish "nothing to do" from "tried and failed" —
+    /// the latter has all three `*_executed` counts at zero too. Returning them
+    /// lets callers tell "nothing was pending" from "work was pending but none
+    /// of it succeeded" (#1267).
     pub pending_orders: usize,
     pub pending_deposits: usize,
     pub pending_withdrawals: usize,
     pub errors: usize,
-    /// Pending keys found at the start of the cycle, before any execution was
-    /// attempted. These are what distinguish "nothing to do" from "tried and
-    /// failed" — the latter has all three `*_executed` counts at zero too.
-    pub pending_orders: usize,
-    pub pending_deposits: usize,
-    pub pending_withdrawals: usize,
     /// One or more pending-key lookups failed, so the counts above are a lower
     /// bound rather than a trustworthy "no work" signal.
     pub pending_keys_unavailable: bool,
@@ -2551,6 +2550,7 @@ mod tests {
             price_loop_interval: Duration::from_millis(50),
             keeper_loop_interval: Duration::from_millis(50),
             price_feed: PriceFeedConfig { tokens: vec![] },
+            source_retry_policies: Default::default(),
         };
         Arc::new(AppState::new(Arc::new(config)))
     }
@@ -2717,6 +2717,7 @@ mod tests {
                     },
                 ],
             },
+            source_retry_policies: Default::default(),
         };
         let state = Arc::new(AppState::new(Arc::new(config)));
 
@@ -2849,6 +2850,7 @@ mod tests {
                     ..Default::default()
                 }],
             },
+            source_retry_policies: Default::default(),
             coinbase_base_url: crate::coinbase::COINBASE_EXCHANGE_RATES_URL.to_string(),
             binance_base_url: crate::binance::BINANCE_TICKER_PRICE_URL.to_string(),
         };

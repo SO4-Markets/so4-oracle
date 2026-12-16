@@ -10,6 +10,12 @@ plus the logging and preflight switches in `oracle/src/main.rs`. A near-miss
 such as `ORDER_HANDLER_CONTRACT_ID` is silently ignored, and the process then
 exits with a "required env var not set" error (#499).
 
+**Exit codes for orchestrators**: configuration errors and preflight hard
+failures exit with code **78** (`CONFIG_ERROR_EXIT_CODE` in `oracle/src/main.rs`)
+so a restart policy can distinguish a misconfigured deployment from a
+transient crash and stop retrying (see `railway.json`
+`restartPolicyMaxRetries`). Bind failures and other runtime errors exit 1.
+
 CI enforces this table: `scripts/check-env-docs.sh` fails if a variable the
 code reads is missing here, or if a row here names a variable the code no
 longer reads. Add or remove a row in the same PR that changes `config.rs` or
@@ -68,6 +74,7 @@ Startup rejects the same contract ID in two of these variables, naming both.
 | `BINANCE_BASE_URL`  |          | Binance ticker-price URL      | Binance base URL. Override in tests to point a real `AppState` at a mock server (#1264). |
 | `PYTH_HERMES_URL`   |          | Hermes latest-price-feeds URL | Pyth Hermes base URL. Override in tests to point a real `AppState` at a mock server (#1264). |
 | `PRICE_FEED_CONFIG` |          | embedded `config/tokens.json` | Inline JSON array of `TokenConfig` entries — not a file path. Use `PRICE_FEED_CONFIG="$(cat tokens.json)"` for a file. |
+| `SOURCE_RETRY_CONFIG` |        | unset (defaults per source)   | Optional JSON map of per-price-source retry overrides (#1614): `{"binance":{"attempts":5,"base_delay_ms":200}}`. `attempts` 1–10; `base_delay_ms` 1–60000. |
 | `PRICE_LOOP_MS`     |          | `1000`                        | Interval between price cycles (ms), 250–60000, and shorter than every token's `stale_after_seconds`.                    |
 | `KEEPER_LOOP_MS`    |          | `1500`                        | Interval between keeper cycles (ms), 250–60000.                                                                       |
 | `COINBASE_BASE_URL` |          | production exchange-rates URL | Test-only override for the Coinbase endpoint; point price fetches at a local mock server.                              |

@@ -321,7 +321,7 @@ async fn poll_until_confirmed(rpc_url: &str, hash: &str) -> Result<u32, SubmitEr
         }
     }
 
-    tracing::warn!(
+    tracing::error!(
         hash,
         "transaction not confirmed after {MAX_POLL_ATTEMPTS} attempts; will check status on next cycle"
     );
@@ -376,7 +376,7 @@ fn poll_backoff_schedule() -> Vec<u64> {
 pub async fn submit_and_poll(rpc_url: &str, signed_xdr: &str) -> Result<u32, SubmitError> {
     let hash = send_transaction_xdr(rpc_url, signed_xdr).await?;
     tracing::Span::current().record("hash", tracing::field::display(&hash));
-    tracing::info!(hash, "transaction submitted");
+    tracing::debug!(hash, "transaction submitted; awaiting confirmation");
     poll_until_confirmed(rpc_url, &hash).await
 }
 
@@ -552,6 +552,173 @@ mod tests {
         };
         let submit_err: SubmitError = rpc_err.clone().into();
         assert_eq!(submit_err, SubmitError::Rpc(rpc_err));
+    }
+
+    // #1559 — `may_still_confirm` is the caller-facing contract for whether a
+    // failed submission can still land on-chain. Only `PollTimeout` qualifies.
+    #[test]
+    fn may_still_confirm_only_for_poll_timeout() {
+        assert!(SubmitError::PollTimeout {
+            hash: "abc".into()
+        }
+        .may_still_confirm());
+        assert!(!SubmitError::Rejected {
+            status: "ERROR".into(),
+            error_result_xdr: None,
+        }
+        .may_still_confirm());
+        assert!(!SubmitError::Retryable("TRY_AGAIN_LATER".into()).may_still_confirm());
+        assert!(
+            !SubmitError::TransactionFailed {
+                events: vec![]
+            }
+            .may_still_confirm()
+        );
+        assert!(!SubmitError::JsonError("bad".into()).may_still_confirm());
+        assert!(
+            !SubmitError::Rpc(RpcError::NetworkError("reset".into())).may_still_confirm()
+        );
+    }
+
+    // #1559 — diagnostic events are attached only to on-chain failures.
+    #[test]
+    fn diagnostic_events_only_on_transaction_failed() {
+        let events = vec!["evt".to_string()];
+        assert_eq!(
+            SubmitError::TransactionFailed {
+                events: events.clone()
+            }
+            .diagnostic_events(),
+            events.as_slice()
+        );
+        assert!(
+            SubmitError::PollTimeout {
+                hash: "h".into()
+            }
+            .diagnostic_events()
+            .is_empty()
+        );
+        assert!(
+            SubmitError::Retryable("x".into())
+                .diagnostic_events()
+                .is_empty()
+        );
+    }
+
+    // #1559 — TRY_AGAIN_LATER is a transient send-side condition that must
+    // surface as `Retryable` so the caller can re-submit next cycle.
+    #[tokio::test]
+    async fn send_try_again_later_returns_retryable() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer};
+
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": { "status": "TRY_AGAIN_LATER", "hash": "abc123def456" }
+            })))
+            .mount(&mock)
+            .await;
+
+        let err = submit_and_poll(&mock.uri(), "signed_xdr_base64")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, SubmitError::Retryable(_)),
+            "TRY_AGAIN_LATER must map to Retryable, got {err:?}"
+        );
+        assert!(!err.may_still_confirm());
+    }
+
+    // #1559 — DUPLICATE is treated as already-pending: the poll proceeds using
+    // the returned hash rather than aborting.
+    #[tokio::test]
+    async fn send_duplicate_polls_existing_transaction() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer};
+
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|req: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                match body["method"].as_str().unwrap_or("") {
+                    "sendTransaction" => ResponseTemplate::new(200).set_body_json(
+                        serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "result": { "status": "DUPLICATE", "hash": "abc123def456" }
+                        }),
+                    ),
+                    _ => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": { "status": "SUCCESS", "ledger": 42 }
+                    })),
+                }
+            })
+            .mount(&mock)
+            .await;
+
+        let ledger = submit_and_poll(&mock.uri(), "signed_xdr_base64")
+            .await
+            .expect("DUPLICATE must poll to confirmation");
+        assert_eq!(ledger, 42);
+    }
+
+    // #1559 — a submit that is accepted but never confirms returns PollTimeout
+    // carrying the hash, and the caller must not re-submit (`may_still_confirm`).
+    #[tokio::test]
+    async fn submit_timeout_carries_hash_and_blocks_resubmit() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer};
+
+        let mock = MockServer::start().await;
+        let pending = serde_json::json!({ "status": "PENDING" });
+        Mock::given(method("POST"))
+            .respond_with(rpc_responder(vec![pending; MAX_POLL_ATTEMPTS as usize]))
+            .mount(&mock)
+            .await;
+
+        let err = submit_and_poll(&mock.uri(), "signed_xdr_base64")
+            .await
+            .unwrap_err();
+
+        match &err {
+            SubmitError::PollTimeout { hash } => assert_eq!(hash, "abc123def456"),
+            other => panic!("expected PollTimeout, got {other:?}"),
+        }
+        assert!(
+            err.may_still_confirm(),
+            "PollTimeout must signal the tx may still land"
+        );
+    }
+
+    // #1559 — retry exhaustion on send: every attempt fails with a transient
+    // 5xx, the budget is consumed, and the last error is returned.
+    #[tokio::test]
+    async fn send_retry_exhaustion_returns_last_rpc_error() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer};
+
+        let mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
+            .expect(SEND_TRANSACTION_RETRY_ATTEMPTS as u64)
+            .mount(&mock)
+            .await;
+
+        let err = submit_and_poll(&mock.uri(), "signed_xdr_base64")
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(err, SubmitError::Rpc(_)),
+            "retry exhaustion must surface as Rpc error, got {err:?}"
+        );
+        assert!(!err.may_still_confirm());
     }
 
     // ── poll_until_confirmed integration (wiremock) ──────────────────────────
@@ -988,6 +1155,27 @@ mod tests {
         assert!(matches!(result, Err(SubmitError::Rpc(_))));
     }
 
+    // A maintenance-mode 503 is retryable, so send_transaction_xdr retries
+    // the full SEND_TRANSACTION_RETRY_ATTEMPTS budget before giving up.
+    #[tokio::test]
+    async fn test_submit_and_poll_handles_maintenance_503_on_send() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("Service Unavailable"))
+            .expect(SEND_TRANSACTION_RETRY_ATTEMPTS as u64)
+            .mount(&mock_server)
+            .await;
+
+        let signed_xdr = "AAAAAA==";
+        let rpc_url = mock_server.uri();
+
+        let result = submit_and_poll(&rpc_url, signed_xdr).await;
+
+        assert!(matches!(result, Err(SubmitError::Rpc(_))));
+    }
+
     // #1023 — a transient network/5xx blip during the initial sendTransaction
     // call is retried rather than aborting the submission immediately.
     #[tokio::test]
@@ -1051,5 +1239,115 @@ mod tests {
             assert_eq!(result.status, expected_status);
             assert_eq!(result.hash, "test_hash");
         }
+    }
+
+    #[tokio::test]
+    async fn test_submit_and_poll_handles_duplicate_send() {
+        let mock_server = MockServer::start().await;
+
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let request_count = AtomicUsize::new(0);
+
+        // DUPLICATE means the transaction is already in flight; submit_and_poll
+        // must still poll by the returned hash and confirm.
+        let send_response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "DUPLICATE",
+                "hash": "abc123def456"
+            }
+        });
+
+        let get_response = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "SUCCESS",
+                "ledger": 12345
+            }
+        });
+
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .respond_with(move |_: &wiremock::Request| {
+                let count = request_count.fetch_add(1, Ordering::SeqCst);
+                if count == 0 {
+                    ResponseTemplate::new(200).set_body_json(send_response.clone())
+                } else {
+                    ResponseTemplate::new(200).set_body_json(get_response.clone())
+                }
+            })
+            .mount(&mock_server)
+            .await;
+
+        let signed_xdr = "AAAAAA==";
+        let rpc_url = mock_server.uri();
+
+        let result = submit_and_poll(&rpc_url, signed_xdr).await;
+
+        assert!(
+            result.is_ok(),
+            "Expected Ok for DUPLICATE send, got: {:?}",
+            result
+        );
+        assert_eq!(result.unwrap(), 12345);
+    async fn submit_rejects_when_ledger_sequence_already_expired() {
+        // sendTransaction returns ERROR with a txBadSeq errorResultXdr — the
+        // transaction's sequence number was already consumed.
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "status": "ERROR",
+                "hash": "d8ec9b68780314ffdfdfc2194b1b35dd27d7303c3bceaef6447e31631a1419dc",
+                "errorResultXdr": "AAAAAAAAAGT////7AAAAAA==",
+                "latestLedger": 2553980,
+                "latestLedgerCloseTime": "1700159347"
+            }
+        });
+
+        let mock_server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(body),
+            )
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        let result = submit_and_poll(&mock_server.uri(), "AAAAAA==").await;
+        match result {
+            Err(SubmitError::Rejected {
+                status,
+                error_result_xdr,
+            }) => {
+                assert_eq!(status, "ERROR");
+                assert_eq!(
+                    error_result_xdr.as_deref(),
+                    Some("AAAAAAAAAGT////7AAAAAA==")
+                );
+            }
+            other => panic!("expected SubmitError::Rejected, got {other:?}"),
+        }
+    /// #1583 — oversized event strings are capped at MAX_EVENT_PREVIEW_LEN
+    /// with an ellipsis; events at or under the cap pass through unchanged.
+    #[test]
+    fn truncate_events_for_log_caps_oversized_event_strings() {
+        let oversized = "x".repeat(MAX_EVENT_PREVIEW_LEN + 40);
+        let at_cap = "y".repeat(MAX_EVENT_PREVIEW_LEN);
+        let events = vec![oversized, at_cap.clone(), "ok".to_string()];
+
+        let out = truncate_events_for_log(&events);
+
+        assert_eq!(out.len(), 3);
+        assert_eq!(
+            out[0],
+            format!("{}…", "x".repeat(MAX_EVENT_PREVIEW_LEN)),
+            "oversized event must be capped with an ellipsis"
+        );
+        assert_eq!(out[1], at_cap, "event at exactly the cap is not truncated");
+        assert_eq!(out[2], "ok");
     }
 }
