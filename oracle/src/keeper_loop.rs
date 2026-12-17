@@ -2043,7 +2043,7 @@ async fn record_error(
     state.failures.lock().await.push(FailedSubmission::Keeper {
         at: SystemTime::now(),
         operation,
-        network: state.config.network.as_str().to_string(),
+        network: state.config.network.to_string(),
         key,
         // Carry the hash whenever the failure happened *after* submission
         // (a poll timeout), so `/oracle/failed-submissions` hands an operator

@@ -1,10 +1,8 @@
 use serde::Deserialize;
 
-pub const BINANCE_TICKER_PRICE_URL: &str = "https://data-api.binance.vision/api/v3/ticker/price";
+use crate::FLOAT_PRECISION;
 
-/// Re-exported from the crate root so existing `crate::binance::FLOAT_PRECISION`
-/// callers keep working; the value lives in one place now (#709).
-pub use crate::FLOAT_PRECISION;
+pub const BINANCE_TICKER_PRICE_URL: &str = "https://data-api.binance.vision/api/v3/ticker/price";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BinancePriceError {
@@ -258,8 +256,9 @@ mod tests {
     use super::{
         build_spot_price_url, parse_price_to_precision, parse_ticker_http_response,
         parse_ticker_http_result, parse_ticker_response_body, BinancePriceError,
-        BINANCE_TICKER_PRICE_URL, FLOAT_PRECISION,
+        BINANCE_TICKER_PRICE_URL,
     };
+    use crate::FLOAT_PRECISION;
     use crate::retry::Retryable;
 
     // #1449 — every variant is classified on purpose. `variant` has no
