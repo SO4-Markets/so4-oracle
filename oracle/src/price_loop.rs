@@ -787,7 +787,7 @@ async fn record_error_with_context(
     state.failures.lock().await.push(FailedSubmission::Price {
         at: SystemTime::now(),
         operation: operation.into(),
-        network: state.config.network.as_str().to_string(),
+        network: state.config.network.to_string(),
         token: ctx.token,
         symbol: ctx.symbol,
         source: ctx.source,

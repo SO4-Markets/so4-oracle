@@ -136,7 +136,7 @@ impl std::str::FromStr for Network {
                     "unknown network '{s}'; expected {}",
                     Network::ALL
                         .iter()
-                        .map(|network| format!("'{}'", network.as_str()))
+                        .map(|network| format!("'{network}'"))
                         .collect::<Vec<_>>()
                         .join(" or ")
                 ),
@@ -1179,6 +1179,10 @@ mod tests {
     fn network_as_str_returns_expected_wire_values() {
         assert_eq!(Network::Testnet.as_str(), "testnet");
         assert_eq!(Network::Mainnet.as_str(), "mainnet");
+        assert_eq!(Network::Testnet.to_string(), "testnet");
+        assert_eq!(Network::Mainnet.to_string(), "mainnet");
+        assert_eq!("testnet".parse::<Network>().unwrap(), Network::Testnet);
+        assert_eq!("mainnet".parse::<Network>().unwrap(), Network::Mainnet);
     }
 
     #[test]

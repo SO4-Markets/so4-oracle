@@ -193,7 +193,7 @@ pub(crate) async fn fetch_spot_price_with_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binance::FLOAT_PRECISION;
+    use crate::FLOAT_PRECISION;
     use crate::retry::Retryable;
 
     // #1449 — every variant is classified on purpose. `variant` has no

@@ -64,6 +64,18 @@ pub struct KeeperBalance {
     pub spendable_stroops: i64,
 }
 
+impl KeeperBalance {
+    /// Spendable balance converted to XLM for display and JSON responses (#1542).
+    pub fn spendable_xlm(&self) -> f64 {
+        stroops_to_xlm(self.spendable_stroops)
+    }
+
+    /// True when spendable stroops fall below the configured minimum threshold (#1542).
+    pub fn is_below_minimum(&self, cfg: &KeeperBalanceConfig) -> bool {
+        self.spendable_stroops < cfg.min_balance_stroops()
+    }
+}
+
 /// Check the keeper balance against the configured minimum.
 ///
 /// Logs `error!` only on the transition into the low-balance state (and
@@ -82,9 +94,9 @@ pub async fn check_keeper_balance(
         total_stroops: account.balance_stroops,
         spendable_stroops: spendable_stroops(account.balance_stroops, account.subentry_count),
     };
-    let spendable_xlm = stroops_to_xlm(balance.spendable_stroops);
+    let spendable_xlm = balance.spendable_xlm();
 
-    if balance.spendable_stroops < cfg.min_balance_stroops() {
+    if balance.is_below_minimum(cfg) {
         let was_below = below_min.swap(true, Ordering::Relaxed);
         if was_below {
             tracing::debug!(
@@ -145,8 +157,8 @@ pub fn build_balance_response(
     BalanceResponse {
         account_id: cfg.account_id.clone(),
         balance_stroops: balance.total_stroops,
-        balance_xlm: stroops_to_xlm(balance.spendable_stroops),
-        below_minimum: balance.spendable_stroops < cfg.min_balance_stroops(),
+        balance_xlm: balance.spendable_xlm(),
+        below_minimum: balance.is_below_minimum(cfg),
         min_balance_xlm: cfg.min_balance_xlm,
     }
 }
@@ -433,5 +445,22 @@ mod tests {
         let balance = check_keeper_balance(&cfg, &below_min).await.unwrap();
         assert_eq!(balance.total_stroops, 200_000_000);
         assert!(!below_min.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn build_balance_response_uses_shared_spendable_and_threshold_logic() {
+        let cfg = KeeperBalanceConfig {
+            horizon_url: "http://localhost:8001".to_string(),
+            account_id: "GKEEPER".to_string(),
+            min_balance_xlm: 10.0,
+        };
+        let bal = KeeperBalance {
+            total_stroops: 150_000_000,
+            spendable_stroops: 95_000_000,
+        };
+        let resp = build_balance_response(&cfg, bal);
+        assert_eq!(resp.balance_xlm, bal.spendable_xlm());
+        assert_eq!(resp.below_minimum, bal.is_below_minimum(&cfg));
+        assert!(resp.below_minimum);
     }
 }
