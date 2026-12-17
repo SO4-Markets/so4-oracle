@@ -427,13 +427,15 @@ async fn build_cached_price(
     let mut prices = Vec::new();
     let mut sources = Vec::new();
     let mut observation_times = Vec::new();
+    let mut skipped_by_breaker = 0usize;
 
     for source in &token.sources {
         if state
             .price_source_breaker
             .is_open(&token.symbol, source, Instant::now())
         {
-            tracing::warn!(
+            skipped_by_breaker += 1;
+            tracing::debug!(
                 symbol = %token.symbol,
                 source = %source,
                 "skipping price source: circuit breaker open"
@@ -495,11 +497,31 @@ async fn build_cached_price(
         .metrics
         .set_token_sources_available(&token.symbol, prices.len());
 
+    // #1540: When a price source is permanently down (skipped by circuit breaker)
+    // and reduces responding sources below `min_sources`, degrade gracefully down
+    // to 2 consistent sources so live price feeds stay operational.
+    const DEGRADED_MIN_SOURCES: usize = 2;
+    let effective_min_sources =
+        if skipped_by_breaker > 0 && prices.len() < token.min_sources && token.min_sources > DEGRADED_MIN_SOURCES && prices.len() >= DEGRADED_MIN_SOURCES {
+            tracing::warn!(
+                event = "degraded_price_source_aggregation",
+                symbol = %token.symbol,
+                configured_min = token.min_sources,
+                degraded_min = DEGRADED_MIN_SOURCES,
+                responding = prices.len(),
+                skipped_by_breaker,
+                "source(s) down via circuit breaker; degrading minimum quorum gracefully"
+            );
+            DEGRADED_MIN_SOURCES
+        } else {
+            token.min_sources
+        };
+
     let aggregate = crate::prices::aggregate_prices(
         &prices,
         &sources,
         &observation_times,
-        token.min_sources,
+        effective_min_sources,
         token.max_deviation_bps,
     )?;
 
@@ -1287,5 +1309,24 @@ mod tests {
         // #1041 — timestamp far ahead of now: treated as stale, not fresh.
         // Previously, saturating_sub silently clamped age to 0.
         assert!(price.is_stale(60, 1000));
+    }
+
+    #[tokio::test]
+    async fn degrades_gracefully_when_one_source_circuit_is_open() {
+        let mut token = unit_token(&["fixed", "fixed"]);
+        token.sources = vec!["fixed".to_string(), "fixed".to_string(), "pyth".to_string()];
+        token.fixed_price = Some("1000000000000000000000000000000".to_string());
+        token.min_sources = 3;
+        let state = unit_test_state_with_token(token.clone());
+
+        // Permanently trip the breaker for pyth
+        let now = Instant::now();
+        for _ in 0..crate::state::PRICE_SOURCE_BREAKER_THRESHOLD {
+            state.price_source_breaker.record_failure(&token.symbol, "pyth", now);
+        }
+
+        let pyth_map = std::collections::HashMap::new();
+        let res = fetch_and_aggregate_token(&state, &token, 1, &pyth_map, true, None).await;
+        assert!(res.is_ok(), "should degrade gracefully with 2 healthy sources: {res:?}");
     }
 }

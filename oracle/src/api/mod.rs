@@ -198,11 +198,11 @@ async fn track_metrics(
 
     let latency = start.elapsed();
     state.metrics.dec_http_in_flight();
-    state.metrics.record_http_request(
+    state.metrics.record_http_request_duration(
         &path,
         &method,
         response.status().as_u16(),
-        latency.as_millis() as u64,
+        latency,
     );
 
     response
