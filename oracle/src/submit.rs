@@ -3,11 +3,12 @@ use serde::Deserialize;
 
 use crate::stellar_rpc::{rpc_post, JsonRpcRequest, JsonRpcResponse, RpcError};
 
-const MAX_POLL_ATTEMPTS: u32 = 6;
+const MAX_POLL_ATTEMPTS: u32 = 8;
 const INITIAL_BACKOFF_MS: u64 = 1_000;
 /// Upper bound on a single poll sleep. The resulting total budget
-/// (1 + 2 + 4 + 8 + 16 = 31 s) fits inside the 50 s keeper-cycle timeout.
-const MAX_BACKOFF_MS: u64 = 16_000;
+/// (1 + 2 + 4 + 8 + 8 + 8 + 8 = 39 s across 8 attempts) gives slow blocks
+/// extra headroom while still fitting inside the 50 s keeper-cycle timeout (#1536).
+const MAX_BACKOFF_MS: u64 = 8_000;
 
 // Matches the retry budget used at every other RPC call site
 // (get_account_sequence, simulate_contract_call, get_latest_ledger_sequence)
@@ -868,7 +869,10 @@ mod tests {
         use wiremock::{Mock, MockServer};
 
         let schedule = poll_backoff_schedule();
-        assert_eq!(schedule, vec![1_000, 2_000, 4_000, 8_000, 16_000]);
+        assert_eq!(
+            schedule,
+            vec![1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000]
+        );
 
         let mock = MockServer::start().await;
         let pending = serde_json::json!({ "status": "PENDING" });

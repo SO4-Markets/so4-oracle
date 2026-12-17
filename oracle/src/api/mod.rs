@@ -178,6 +178,49 @@ const _: () = assert!(REQUEST_TIMEOUT.as_secs() > admin::ADMIN_EXTERNAL_BUDGET.a
 const _: () = assert!(REQUEST_TIMEOUT.as_secs() > prices::READY_CHECK_TIMEOUT_SECS);
 
 const MAX_CONCURRENT_REQUESTS: usize = 512;
+const PROBE_MAX_CONCURRENT_REQUESTS: usize = 64;
+const PROBE_RATE_WINDOW: Duration = Duration::from_secs(10);
+const PROBE_MAX_REQUESTS_PER_WINDOW: u32 = 60;
+
+#[derive(Default)]
+struct ProbeRateLimiter {
+    clients: std::sync::Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>>,
+}
+
+impl ProbeRateLimiter {
+    fn allow(&self, client: &str) -> bool {
+        let now = std::time::Instant::now();
+        let mut map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 10_000 {
+            map.retain(|_, (_, start)| now.duration_since(*start) < PROBE_RATE_WINDOW);
+        }
+        let entry = map.entry(client.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= PROBE_RATE_WINDOW {
+            *entry = (0, now);
+        }
+        entry.0 += 1;
+        entry.0 <= PROBE_MAX_REQUESTS_PER_WINDOW
+    }
+}
+
+/// Bounds unauthenticated probe traffic per IP and concurrency (#1534) so
+/// `/health` cannot act as an unbounded resource-amplification target while
+/// still allowing platform liveness checks without authentication.
+async fn limit_probe_requests(
+    axum::extract::State(limiter): axum::extract::State<Arc<ProbeRateLimiter>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let client = request
+        .extensions()
+        .get::<ConnectInfo<std::net::SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    if !limiter.allow(&client) {
+        return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "probe_rate_limited").into_response();
+    }
+    next.run(request).await
+}
 
 async fn track_metrics(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
@@ -248,10 +291,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/prices", get(prices::prices))
         .layer(cors);
 
+    let probe_limiter = Arc::new(ProbeRateLimiter::default());
     let probes = Router::new()
         .route("/health", get(prices::health))
         .route("/health/keeper", get(prices::health_keeper))
         .route("/ready", get(prices::ready))
+        .layer(axum::middleware::from_fn_with_state(
+            probe_limiter,
+            limit_probe_requests,
+        ))
+        .layer(ConcurrencyLimitLayer::new(PROBE_MAX_CONCURRENT_REQUESTS))
         .layer(axum::middleware::map_response(mark_probe_response));
 
     let trace_layer = TraceLayer::new_for_http()
@@ -663,5 +712,24 @@ mod tests {
                 "route {route} from build_router is missing from the endpoint table in oracle/README.md"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn health_probe_throttles_floods_per_client() {
+        let config = Arc::new(Config::default_for_tests());
+        let state = Arc::new(AppState::new(config));
+        let app = super::build_router(state);
+
+        for _ in 0..super::PROBE_MAX_REQUESTS_PER_WINDOW {
+            let req = Request::builder().uri("/health").body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+
+        let blocked = app
+            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

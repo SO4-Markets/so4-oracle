@@ -486,6 +486,7 @@ async fn cold_start_reads_ready_after_price_and_keeper_loops() {
             )],
         },
         source_retry_policies: Default::default(),
+        failure_ring_capacity: oracle::state::FAILURE_RING_CAPACITY,
     });
 
     let state = Arc::new(AppState::new(config));
