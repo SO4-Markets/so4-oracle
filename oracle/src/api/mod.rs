@@ -30,21 +30,51 @@ pub mod prices;
 
 #[derive(Debug, Serialize)]
 pub struct ErrorBody {
+    pub code: String,
     pub error: String,
 }
 
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
+    pub code: String,
     pub message: String,
+}
+
+fn default_error_code(status: StatusCode, message: &str) -> String {
+    let normalized: String = message
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    if normalized.is_empty() || normalized.len() > 48 {
+        format!("ERR_HTTP_{}", status.as_u16())
+    } else {
+        format!("ERR_{normalized}")
+    }
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        let message = message.into();
+        let code = default_error_code(status, &message);
         Self {
             status,
-            message: message.into(),
+            code,
+            message,
         }
+    }
+
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
     }
 }
 
@@ -53,6 +83,7 @@ impl IntoResponse for ApiError {
         (
             self.status,
             Json(ErrorBody {
+                code: self.code,
                 error: self.message,
             }),
         )
@@ -208,6 +239,33 @@ impl ProbeRateLimiter {
 /// still allowing platform liveness checks without authentication.
 async fn limit_probe_requests(
     axum::extract::State(limiter): axum::extract::State<Arc<ProbeRateLimiter>>,
+const API_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+const API_RATE_LIMIT_MAX_REQUESTS: u32 = 120;
+
+/// Per-client IP sliding/fixed-window rate limiter for API routes (#1529).
+#[derive(Default)]
+struct ApiRateLimiter {
+    clients: std::sync::Mutex<std::collections::HashMap<String, (u32, std::time::Instant)>>,
+}
+
+impl ApiRateLimiter {
+    fn check(&self, client: &str) -> bool {
+        let now = std::time::Instant::now();
+        let mut map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 10_000 {
+            map.retain(|_, (_, start)| now.duration_since(*start) < API_RATE_LIMIT_WINDOW);
+        }
+        let entry = map.entry(client.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= API_RATE_LIMIT_WINDOW {
+            *entry = (0, now);
+        }
+        entry.0 += 1;
+        entry.0 <= API_RATE_LIMIT_MAX_REQUESTS
+    }
+}
+
+async fn rate_limit_api_clients(
+    axum::extract::State(limiter): axum::extract::State<Arc<ApiRateLimiter>>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -220,6 +278,33 @@ async fn limit_probe_requests(
         return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "probe_rate_limited").into_response();
     }
     next.run(request).await
+}
+    if !limiter.check(&client) {
+        return ApiError::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited").into_response();
+    }
+    next.run(request).await
+}
+
+/// Ensures `Vary: Origin` is always present on `/prices` responses so shared
+/// caches never reuse wildcard/origin-specific headers improperly (#1528).
+async fn ensure_prices_vary_header(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let has_origin_vary = response
+        .headers()
+        .get_all(axum::http::header::VARY)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.split(',').any(|part| part.trim().eq_ignore_ascii_case("origin")));
+    if !has_origin_vary {
+        response.headers_mut().append(
+            axum::http::header::VARY,
+            HeaderValue::from_static("Origin"),
+        );
+    }
+    response
 }
 
 async fn track_metrics(
@@ -241,11 +326,11 @@ async fn track_metrics(
 
     let latency = start.elapsed();
     state.metrics.dec_http_in_flight();
-    state.metrics.record_http_request(
+    state.metrics.record_http_request_duration(
         &path,
         &method,
         response.status().as_u16(),
-        latency.as_millis() as u64,
+        latency,
     );
 
     response
@@ -263,6 +348,7 @@ async fn map_method_not_allowed(
         (
             StatusCode::METHOD_NOT_ALLOWED,
             Json(ErrorBody {
+                code: "ERR_METHOD_NOT_ALLOWED".to_string(),
                 error: "method_not_allowed".to_string(),
             }),
         )
@@ -286,10 +372,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         ]);
 
     // CORS is only opened for the public, browser-facing price feed; admin and
-    // health routes are not cross-origin reachable.
+    // health routes are not cross-origin reachable. Ensure `Vary: Origin` is
+    // unconditionally emitted even when no Origin header was sent (#1528).
     let public = Router::new()
         .route("/prices", get(prices::prices))
-        .layer(cors);
+        .layer(cors)
+        .layer(axum::middleware::from_fn(ensure_prices_vary_header));
 
     let probe_limiter = Arc::new(ProbeRateLimiter::default());
     let probes = Router::new()
@@ -363,11 +451,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             delete(admin::clear_blacklisted_key),
         )
         .route("/metrics", get(admin::metrics))
+        .route("/health/sources", get(admin::sources_health))
         .route(
             "/oracle/failed-submissions",
             get(prices::failed_submissions),
         )
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found") })
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(ApiRateLimiter::default()),
+            rate_limit_api_clients,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             track_metrics,
@@ -617,7 +710,17 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "ERR_METHOD_NOT_ALLOWED");
         assert_eq!(json["error"], "method_not_allowed");
+    }
+
+    #[test]
+    fn api_error_includes_structured_error_code() {
+        let err = super::ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized");
+        assert_eq!(err.code, "ERR_UNAUTHORIZED");
+        let custom = super::ApiError::new(StatusCode::BAD_REQUEST, "bad input")
+            .with_code("ERR_CUSTOM_VALIDATION");
+        assert_eq!(custom.code, "ERR_CUSTOM_VALIDATION");
     }
 
     #[tokio::test]
@@ -716,6 +819,9 @@ mod tests {
 
     #[tokio::test]
     async fn health_probe_throttles_floods_per_client() {
+    async fn prices_always_sets_vary_origin_and_api_rate_limits_clients() {
+        use axum::http::header::VARY;
+
         let config = Arc::new(Config::default_for_tests());
         let state = Arc::new(AppState::new(config));
         let app = super::build_router(state);
@@ -731,5 +837,33 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+        // Even without an Origin request header, /prices includes Vary: Origin (#1528).
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/prices").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let vary: Vec<String> = resp
+            .headers()
+            .get_all(VARY)
+            .iter()
+            .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+            .collect();
+        assert!(vary.iter().any(|v| v.split(',').any(|h| h.trim() == "origin")));
+
+        // Exhaust per-client API rate limit (#1529).
+        for _ in 1..super::API_RATE_LIMIT_MAX_REQUESTS {
+            let r = app
+                .clone()
+                .oneshot(Request::builder().uri("/prices").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        let limited = app
+            .oneshot(Request::builder().uri("/prices").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

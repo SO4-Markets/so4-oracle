@@ -136,7 +136,7 @@ impl std::str::FromStr for Network {
                     "unknown network '{s}'; expected {}",
                     Network::ALL
                         .iter()
-                        .map(|network| format!("'{}'", network.as_str()))
+                        .map(|network| format!("'{network}'"))
                         .collect::<Vec<_>>()
                         .join(" or ")
                 ),
@@ -391,6 +391,21 @@ impl From<ConfigError> for EnvError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvErrors(pub Vec<EnvError>);
 
+impl EnvErrors {
+    /// Human-readable exit summary enumerating every configuration error and exit code (#1544).
+    pub fn exit_summary(&self, exit_code: i32) -> String {
+        let mut lines = Vec::with_capacity(self.0.len() + 1);
+        lines.push(format!(
+            "startup aborted (exit code {exit_code}): {} configuration problem(s) detected:",
+            self.0.len()
+        ));
+        for (idx, err) in self.0.iter().enumerate() {
+            lines.push(format!("  {}. {err}", idx + 1));
+        }
+        lines.join("\n")
+    }
+}
+
 impl fmt::Display for EnvErrors {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, err) in self.0.iter().enumerate() {
@@ -502,48 +517,61 @@ impl Config {
         let reader_contract_id =
             collect_or_default!(required(&mut lookup, "READER"), String::new());
 
-        // Decode the keys at load rather than only shape-checking them: a value
-        // that cannot produce a `SigningKey` (e.g. an S-strkey with a bad
-        // CRC16) is a boot failure naming the underlying error, never a silent
-        // per-signature fallback (#1473). Only the decoded key is kept — the
-        // raw string is dropped here (#1472).
-        let keeper_private_key_raw =
+        // Decode the keys at load rather than only shape-checking them (#1473, #1533).
+        // Raw strings and intermediate decoded byte buffers are zeroized immediately
+        // after `SigningKey` construction so no plaintext key material lingers.
+        use zeroize::Zeroize;
+        let mut keeper_private_key_raw =
             collect_or_default!(required(&mut lookup, "KEEPER_PRIVATE_KEY"), String::new());
         let keeper_private_key = if !keeper_private_key_raw.is_empty() {
             collect_or_default!(
                 (|| {
-                    let value = validate_hex_key("KEEPER_PRIVATE_KEY", keeper_private_key_raw, 32)?;
-                    crate::signing::signing_key_from_hex(&value)
+                    let mut value = validate_hex_key(
+                        "KEEPER_PRIVATE_KEY",
+                        std::mem::take(&mut keeper_private_key_raw),
+                        32,
+                    )?;
+                    let decoded = crate::signing::signing_key_from_hex(&value)
                         .map(|key| Some(std::sync::Arc::new(key)))
                         .map_err(|err| EnvError::InvalidVar {
                             var: "KEEPER_PRIVATE_KEY",
                             reason: err.to_string(),
-                        })
+                        });
+                    value.zeroize();
+                    decoded
                 })(),
                 None
             )
         } else {
             None
         };
+        keeper_private_key_raw.zeroize();
 
-        let keeper_secret_key_raw =
+        let mut keeper_secret_key_raw =
             collect_or_default!(required(&mut lookup, "KEEPER_SECRET_KEY"), String::new());
         let keeper_secret_key = if !keeper_secret_key_raw.is_empty() {
             collect_or_default!(
                 (|| {
-                    let value = validate_strkey("KEEPER_SECRET_KEY", keeper_secret_key_raw, 'S')?;
-                    crate::chain::tx_builder::signing_key_from_secret(&value)
+                    let mut value = validate_strkey(
+                        "KEEPER_SECRET_KEY",
+                        std::mem::take(&mut keeper_secret_key_raw),
+                        'S',
+                    )?;
+                    let decoded = crate::chain::tx_builder::signing_key_from_secret(&value)
                         .map(|key| Some(std::sync::Arc::new(key)))
                         .map_err(|err| EnvError::InvalidVar {
                             var: "KEEPER_SECRET_KEY",
                             reason: err.to_string(),
-                        })
+                        });
+                    value.zeroize();
+                    decoded
                 })(),
                 None
             )
         } else {
             None
         };
+        keeper_secret_key_raw.zeroize();
 
         let keeper_account_id_raw =
             collect_or_default!(required(&mut lookup, "KEEPER_ACCOUNT_ID"), String::new());
@@ -899,10 +927,10 @@ fn validate_hex_key(
     value: String,
     expected_len: usize,
 ) -> Result<String, EnvError> {
-    let bytes = hex::decode(&value).map_err(|err| EnvError::InvalidVar {
+    let bytes = zeroize::Zeroizing::new(hex::decode(&value).map_err(|err| EnvError::InvalidVar {
         var,
         reason: err.to_string(),
-    })?;
+    })?);
     if bytes.len() != expected_len {
         return Err(EnvError::InvalidVar {
             var,
@@ -1210,9 +1238,29 @@ mod tests {
     ]"#;
 
     #[test]
+    fn env_errors_exit_summary_lists_every_problem_and_code() {
+        let errs = EnvErrors(vec![
+            EnvError::MissingVar("ROLE_STORE"),
+            EnvError::InvalidVar {
+                var: "PRICE_LOOP_MS",
+                reason: "out of range".to_string(),
+            },
+        ]);
+        let summary = errs.exit_summary(78);
+        assert!(summary.contains("exit code 78"));
+        assert!(summary.contains("2 configuration problem(s)"));
+        assert!(summary.contains("1. "));
+        assert!(summary.contains("2. "));
+    }
+
+    #[test]
     fn network_as_str_returns_expected_wire_values() {
         assert_eq!(Network::Testnet.as_str(), "testnet");
         assert_eq!(Network::Mainnet.as_str(), "mainnet");
+        assert_eq!(Network::Testnet.to_string(), "testnet");
+        assert_eq!(Network::Mainnet.to_string(), "mainnet");
+        assert_eq!("testnet".parse::<Network>().unwrap(), Network::Testnet);
+        assert_eq!("mainnet".parse::<Network>().unwrap(), Network::Mainnet);
     }
 
     #[test]

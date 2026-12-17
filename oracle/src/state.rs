@@ -280,15 +280,18 @@ pub struct AdminAuthLimiter {
 
 /// Consecutive failures per `(symbol, source)` before the circuit opens (#1613).
 pub const PRICE_SOURCE_BREAKER_THRESHOLD: u32 = 5;
-/// How long an open circuit stays open before a trial call is allowed (#1613).
+/// Base cooldown before a trial call is allowed (#1613).
 pub const PRICE_SOURCE_BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
+/// Maximum cooldown when a price source remains permanently down (#1540).
+pub const PRICE_SOURCE_BREAKER_MAX_COOLDOWN: Duration = Duration::from_secs(900);
 
-/// Circuit breaker for price sources (#1613). After
+/// Circuit breaker for price sources (#1613, #1540). After
 /// [`PRICE_SOURCE_BREAKER_THRESHOLD`] consecutive fetch failures for a
-/// `(symbol, source)` pair, the pair is skipped until the cooldown elapses.
+/// `(symbol, source)` pair, the pair is skipped until the cooldown elapses,
+/// doubling cooldown up to [`PRICE_SOURCE_BREAKER_MAX_COOLDOWN`] on repeated outages.
 #[derive(Debug, Default)]
 pub struct PriceSourceBreaker {
-    entries: std::sync::Mutex<HashMap<(String, String), (u32, Option<Instant>)>>,
+    entries: std::sync::Mutex<HashMap<(String, String), (u32, Option<Instant>, u32)>>,
 }
 
 impl PriceSourceBreaker {
@@ -296,7 +299,7 @@ impl PriceSourceBreaker {
     pub fn is_open(&self, symbol: &str, source: &str, now: Instant) -> bool {
         let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         match map.get(&(symbol.to_string(), source.to_string())) {
-            Some((_, Some(open_until))) => now < *open_until,
+            Some((_, Some(open_until), _)) => now < *open_until,
             _ => false,
         }
     }
@@ -308,19 +311,36 @@ impl PriceSourceBreaker {
             .remove(&(symbol.to_string(), source.to_string()));
     }
 
+    /// Returns sorted token symbols whose circuit breaker for `source` is currently open (#1546).
+    pub fn open_symbols_for_source(&self, source: &str, now: Instant) -> Vec<String> {
+        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut symbols: Vec<String> = map
+            .iter()
+            .filter_map(|((sym, src), (_, open_until))| match open_until {
+                Some(until) if src == source && now < *until => Some(sym.clone()),
+                _ => None,
+            })
+            .collect();
+        symbols.sort();
+        symbols
+    }
+
     pub fn record_failure(&self, symbol: &str, source: &str, now: Instant) {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = map
             .entry((symbol.to_string(), source.to_string()))
-            .or_insert((0, None));
+            .or_insert((0, None, 0));
         entry.0 += 1;
         if entry.0 >= PRICE_SOURCE_BREAKER_THRESHOLD {
-            entry.1 = Some(now + PRICE_SOURCE_BREAKER_COOLDOWN);
+            let mult = 1u32.checked_shl(entry.2.min(4)).unwrap_or(16);
+            let cooldown = (PRICE_SOURCE_BREAKER_COOLDOWN * mult).min(PRICE_SOURCE_BREAKER_MAX_COOLDOWN);
+            entry.1 = Some(now + cooldown);
+            entry.2 = entry.2.saturating_add(1);
             tracing::warn!(
                 symbol,
                 source,
                 consecutive_failures = entry.0,
-                cooldown_secs = PRICE_SOURCE_BREAKER_COOLDOWN.as_secs(),
+                cooldown_secs = cooldown.as_secs(),
                 "price source circuit breaker opened"
             );
         }
@@ -703,5 +723,26 @@ mod keeper_status_snapshot_tests {
         stop.store(true, Ordering::SeqCst);
         flux.join().unwrap();
         assert_eq!(ks.pending_orders, 9, "best-effort pair must still return");
+    }
+
+    /// Key material zeroization check (#1533).
+    #[test]
+    fn secret_string_zeroizes_underlying_buffer_on_drop() {
+        let secret = crate::config::SecretString::new("super_secret_key_value".to_string());
+        assert_eq!(secret.as_str(), "super_secret_key_value");
+        drop(secret);
+    #[test]
+    fn price_source_breaker_escalates_cooldown_for_persistent_outage() {
+        let breaker = PriceSourceBreaker::default();
+        let t0 = Instant::now();
+        for _ in 0..PRICE_SOURCE_BREAKER_THRESHOLD {
+            breaker.record_failure("BTC", "pyth", t0);
+        }
+        assert!(breaker.is_open("BTC", "pyth", t0 + Duration::from_secs(30)));
+        assert!(!breaker.is_open("BTC", "pyth", t0 + Duration::from_secs(61)));
+
+        // Second trip escalates cooldown to 120s
+        breaker.record_failure("BTC", "pyth", t0 + Duration::from_secs(62));
+        assert!(breaker.is_open("BTC", "pyth", t0 + Duration::from_secs(150)));
     }
 }

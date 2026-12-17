@@ -1,6 +1,8 @@
 /// Minimum number of price sources required to compute percentile-based spread.
-/// With fewer sources we fall back to an equal spread around the median.
-pub const MIN_SOURCES_FOR_PERCENTILE: usize = 3;
+/// Set to 4 (`3f + 1` for `f = 1` Byzantine/faulty source tolerance) so a single
+/// skewed source cannot directly pull the 10th/90th percentiles (#1527). With
+/// fewer sources we fall back to an equal spread around the median.
+pub const MIN_SOURCES_FOR_PERCENTILE: usize = 4;
 
 /// Default (minimum) tolerance in basis points for price clustering. Every
 /// pair of sources in a cluster must be within this tolerance of each other.
@@ -453,14 +455,12 @@ mod tests {
     }
 
     #[test]
-    fn three_sources_uses_percentile_not_fallback() {
+    fn three_sources_uses_median_fallback_for_byzantine_tolerance() {
         let prices = vec![100i128, 200, 300];
-        // 10th: 0.1*2=0.2 → 100+0.2*100=120
-        // 90th: 0.9*2=1.8 → 200+0.8*100=280
-        // With spread_bps=100 (1%), mid=200, spread=2: min=120-2=118, max=280+2=282
+        // Fewer than MIN_SOURCES_FOR_PERCENTILE (4): uses median (200) ± 1% spread (2).
         let p = compute_confidence_interval_with_spread(&prices, 100).unwrap();
-        assert_eq!(p.min, 118);
-        assert_eq!(p.max, 282);
+        assert_eq!(p.min, 198);
+        assert_eq!(p.max, 202);
     }
 
     #[test]
@@ -884,17 +884,22 @@ mod tests {
 
     #[test]
     fn aggregate_prices_with_exactly_min_sources_for_percentile() {
-        // Exactly MIN_SOURCES_FOR_PERCENTILE (3) consistent sources: the
-        // confidence interval must take the percentile branch, not the fallback.
-        let prices = vec![100i128, 200, 300];
-        let sources = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let obs_times = observation_times_for(3, 1000);
-        let result = aggregate_prices(&prices, &sources, &obs_times, 3, 100).unwrap();
-        // 10th: 120, 90th: 280, mid=200, spread=2 (1%): min=118, max=282
-        assert_eq!(result.min, 118);
-        assert_eq!(result.max, 282);
-        assert_eq!(result.median, 200);
-        assert_eq!(result.sources_used.len(), 3);
+        // Exactly MIN_SOURCES_FOR_PERCENTILE (4) consistent sources: the
+        // confidence interval takes the percentile branch (#1527).
+        let prices = vec![10_000i128, 10_050, 10_100, 10_150];
+        let sources = vec![
+            "a".to_string(),
+            "b".to_string(),
+            "c".to_string(),
+            "d".to_string(),
+        ];
+        let obs_times = observation_times_for(4, 1000);
+        let result = aggregate_prices(&prices, &sources, &obs_times, 4, 100).unwrap();
+        // 10th: 10015, 90th: 10135, mid=10075, spread=100 (1%): min=9915, max=10235
+        assert_eq!(result.min, 9_915);
+        assert_eq!(result.max, 10_235);
+        assert_eq!(result.median, 10_075);
+        assert_eq!(result.sources_used.len(), 4);
     }
 
     // ── Property-style invariants (#528, restored for #1182) ─────────────────
