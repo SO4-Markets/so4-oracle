@@ -310,6 +310,20 @@ impl PriceSourceBreaker {
             .remove(&(symbol.to_string(), source.to_string()));
     }
 
+    /// Returns sorted token symbols whose circuit breaker for `source` is currently open (#1546).
+    pub fn open_symbols_for_source(&self, source: &str, now: Instant) -> Vec<String> {
+        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut symbols: Vec<String> = map
+            .iter()
+            .filter_map(|((sym, src), (_, open_until))| match open_until {
+                Some(until) if src == source && now < *until => Some(sym.clone()),
+                _ => None,
+            })
+            .collect();
+        symbols.sort();
+        symbols
+    }
+
     pub fn record_failure(&self, symbol: &str, source: &str, now: Instant) {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let entry = map

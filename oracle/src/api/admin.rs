@@ -474,6 +474,55 @@ fn system_time_secs(value: SystemTime) -> Option<u64> {
         .map(|duration| duration.as_secs())
 }
 
+#[derive(Debug, Serialize)]
+pub struct SourceHealthEntry {
+    pub source: String,
+    pub status: &'static str,
+    pub token_count: usize,
+    pub open_circuits: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourcesHealthResponse {
+    pub sources: Vec<SourceHealthEntry>,
+}
+
+/// Admin endpoint reporting per-price-source circuit breaker health (#1546).
+pub async fn sources_health(
+    _auth: AdminAuth,
+    State(state): State<Arc<AppState>>,
+) -> Json<SourcesHealthResponse> {
+    let now = std::time::Instant::now();
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for token in &state.config.price_feed.tokens {
+        for source in &token.sources {
+            *counts.entry(source.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let sources = counts
+        .into_iter()
+        .map(|(source, token_count)| {
+            let open_circuits = state
+                .price_source_breaker
+                .open_symbols_for_source(&source, now);
+            let status = if open_circuits.is_empty() {
+                "healthy"
+            } else {
+                "degraded"
+            };
+            SourceHealthEntry {
+                source,
+                status,
+                token_count,
+                open_circuits,
+            }
+        })
+        .collect();
+
+    Json(SourcesHealthResponse { sources })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -746,5 +795,37 @@ mod tests {
         ] {
             assert!(body.contains(gauge), "missing {gauge:?} in:\n{body}");
         }
+    }
+
+    #[tokio::test]
+    async fn sources_health_reports_healthy_and_degraded_sources() {
+        let mut config = crate::Config::default_for_tests();
+        config.price_feed.tokens.push(shared_config::TokenConfig {
+            symbol: "BTC".to_string(),
+            display_symbol: None,
+            stellar_address: "CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO".to_string(),
+            sources: vec!["binance".to_string(), "pyth".to_string()],
+            binance_symbol: Some("BTCUSDT".to_string()),
+            coinbase_symbol: None,
+            pyth_feed_id: Some("feed1".to_string()),
+            fixed_price: None,
+            min_sources: 1,
+            max_deviation_bps: 100,
+            stale_after_seconds: 60,
+            submit_threshold_bps: 10,
+            pyth_max_confidence_bps: 50,
+        });
+        let state = Arc::new(crate::AppState::new(Arc::new(config)));
+        let now = std::time::Instant::now();
+        for _ in 0..crate::state::PRICE_SOURCE_BREAKER_THRESHOLD {
+            state.price_source_breaker.record_failure("BTC", "pyth", now);
+        }
+
+        let Json(resp) = sources_health(AdminAuth, State(state)).await;
+        let binance = resp.sources.iter().find(|s| s.source == "binance").unwrap();
+        let pyth = resp.sources.iter().find(|s| s.source == "pyth").unwrap();
+        assert_eq!(binance.status, "healthy");
+        assert_eq!(pyth.status, "degraded");
+        assert_eq!(pyth.open_circuits, vec!["BTC".to_string()]);
     }
 }

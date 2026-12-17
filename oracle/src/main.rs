@@ -34,11 +34,13 @@ async fn main() {
     let config = match Config::from_env() {
         Ok(config) => Arc::new(config),
         Err(errors) => {
+            let summary = errors.exit_summary(CONFIG_ERROR_EXIT_CODE);
             tracing::error!(
-                "configuration failed: {} errors\n{}",
-                errors.0.len(),
-                errors
+                error_count = errors.0.len(),
+                exit_code = CONFIG_ERROR_EXIT_CODE,
+                "{summary}"
             );
+            eprintln!("{summary}");
             std::process::exit(CONFIG_ERROR_EXIT_CODE);
         }
     };
@@ -71,7 +73,7 @@ async fn main() {
 
     tracing::info!(
         %bind_addr,
-        network = config.network.as_str(),
+        network = %config.network,
         "oracle server listening"
     );
 
@@ -204,15 +206,6 @@ fn use_pretty_logs(log_format: Option<&str>) -> bool {
     log_format.is_some_and(|value| value.trim().eq_ignore_ascii_case("pretty"))
 }
 
-/// Initialises tracing from `RUST_LOG` and `LOG_FORMAT`.
-///
-/// Operators set `RUST_LOG` to a `tracing_subscriber` `EnvFilter` expression
-/// (for example `oracle=debug` or `oracle=debug,tower_http=debug`). Unset or
-/// unparseable values fall back to `info`. See "Log levels (`RUST_LOG`)" in
-/// `oracle/README.md` for operator examples.
-fn init_tracing() {
-    let (filter, invalid_rust_log) = match std::env::var("RUST_LOG") {
-        Ok(raw) => match EnvFilter::try_new(&raw) {
 /// Parse RUST_LOG into a subscriber filter. An unset or invalid value falls
 /// back to 'info'; the invalid raw value and parse error are returned so the
 /// caller can log them. Extracted from init_tracing so the fallback is
@@ -288,9 +281,6 @@ fn dotenv_parse_error(result: Result<(), dotenvy::Error>) -> Option<dotenvy::Err
     result.err().filter(|error| !error.not_found())
 }
 
-/// URL the `--health-check` probe calls: `/health` on loopback at the
-/// `BIND_ADDR` port, falling back to the default port when unset or invalid.
-fn health_check_url(bind_addr: Option<&str>) -> String {
 /// URL the `--health-check` probe calls: `/health` (API server) or
 /// `/health/keeper` on loopback at the `BIND_ADDR` port, falling back to the
 /// default port when unset or invalid.
@@ -306,19 +296,18 @@ fn health_check_url(bind_addr: Option<&str>, component: Option<&str>) -> String 
     format!("http://127.0.0.1:{port}{path}")
 }
 
-/// Exit code for `--health-check`: 0 when the probe answers 2xx, 1 otherwise.
+/// Exit code for `--health-check`: 0 when the probe answers 2xx, 1 otherwise (#1539).
 async fn health_check(component: Option<&str>) -> i32 {
     let url = health_check_url(std::env::var("BIND_ADDR").ok().as_deref(), component);
-    match oracle::http::client().get(&url).send().await {
-        Ok(response) if response.status().is_success() => 0,
-        _ => 1,
+    if oracle::http::check_health_endpoint(&url).await {
+        0
+    } else {
+        1
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::health_check_url;
-    use super::{drain_background_tasks, drain_timeout, use_pretty_logs, BackgroundTask};
     use super::{
         dotenv_parse_error, drain_background_tasks, drain_timeout, health_check_url,
         use_pretty_logs, BackgroundTask,

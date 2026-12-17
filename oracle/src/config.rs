@@ -136,7 +136,7 @@ impl std::str::FromStr for Network {
                     "unknown network '{s}'; expected {}",
                     Network::ALL
                         .iter()
-                        .map(|network| format!("'{}'", network.as_str()))
+                        .map(|network| format!("'{network}'"))
                         .collect::<Vec<_>>()
                         .join(" or ")
                 ),
@@ -377,6 +377,21 @@ impl From<ConfigError> for EnvError {
 /// rather than failing on the first one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvErrors(pub Vec<EnvError>);
+
+impl EnvErrors {
+    /// Human-readable exit summary enumerating every configuration error and exit code (#1544).
+    pub fn exit_summary(&self, exit_code: i32) -> String {
+        let mut lines = Vec::with_capacity(self.0.len() + 1);
+        lines.push(format!(
+            "startup aborted (exit code {exit_code}): {} configuration problem(s) detected:",
+            self.0.len()
+        ));
+        for (idx, err) in self.0.iter().enumerate() {
+            lines.push(format!("  {}. {err}", idx + 1));
+        }
+        lines.join("\n")
+    }
+}
 
 impl fmt::Display for EnvErrors {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1176,9 +1191,29 @@ mod tests {
     ]"#;
 
     #[test]
+    fn env_errors_exit_summary_lists_every_problem_and_code() {
+        let errs = EnvErrors(vec![
+            EnvError::MissingVar("ROLE_STORE"),
+            EnvError::InvalidVar {
+                var: "PRICE_LOOP_MS",
+                reason: "out of range".to_string(),
+            },
+        ]);
+        let summary = errs.exit_summary(78);
+        assert!(summary.contains("exit code 78"));
+        assert!(summary.contains("2 configuration problem(s)"));
+        assert!(summary.contains("1. "));
+        assert!(summary.contains("2. "));
+    }
+
+    #[test]
     fn network_as_str_returns_expected_wire_values() {
         assert_eq!(Network::Testnet.as_str(), "testnet");
         assert_eq!(Network::Mainnet.as_str(), "mainnet");
+        assert_eq!(Network::Testnet.to_string(), "testnet");
+        assert_eq!(Network::Mainnet.to_string(), "mainnet");
+        assert_eq!("testnet".parse::<Network>().unwrap(), Network::Testnet);
+        assert_eq!("mainnet".parse::<Network>().unwrap(), Network::Mainnet);
     }
 
     #[test]
