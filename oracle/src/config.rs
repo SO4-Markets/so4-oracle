@@ -378,6 +378,21 @@ impl From<ConfigError> for EnvError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvErrors(pub Vec<EnvError>);
 
+impl EnvErrors {
+    /// Human-readable exit summary enumerating every configuration error and exit code (#1544).
+    pub fn exit_summary(&self, exit_code: i32) -> String {
+        let mut lines = Vec::with_capacity(self.0.len() + 1);
+        lines.push(format!(
+            "startup aborted (exit code {exit_code}): {} configuration problem(s) detected:",
+            self.0.len()
+        ));
+        for (idx, err) in self.0.iter().enumerate() {
+            lines.push(format!("  {}. {err}", idx + 1));
+        }
+        lines.join("\n")
+    }
+}
+
 impl fmt::Display for EnvErrors {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, err) in self.0.iter().enumerate() {
@@ -1174,6 +1189,22 @@ mod tests {
         {"symbol":"BTC","stellar_address":"CCFTOPHUPSUDO2MB4X5D3XYJ2HRJ7NJPAW4UVPAVN7ZLE63EZLSMXDUO","sources":["binance","coinbase"],"binance_symbol":"BTCUSDT","coinbase_symbol":"BTC"},
         {"symbol":"ETH","stellar_address":"CAJ6BZKGFT47ALGMVFZZGAOXBV2RWIVYVCU4WJCQIURKRNXU346RWVAU","sources":["binance"],"binance_symbol":"ETHUSDT","min_sources":1}
     ]"#;
+
+    #[test]
+    fn env_errors_exit_summary_lists_every_problem_and_code() {
+        let errs = EnvErrors(vec![
+            EnvError::MissingVar("ROLE_STORE"),
+            EnvError::InvalidVar {
+                var: "PRICE_LOOP_MS",
+                reason: "out of range".to_string(),
+            },
+        ]);
+        let summary = errs.exit_summary(78);
+        assert!(summary.contains("exit code 78"));
+        assert!(summary.contains("2 configuration problem(s)"));
+        assert!(summary.contains("1. "));
+        assert!(summary.contains("2. "));
+    }
 
     #[test]
     fn network_as_str_returns_expected_wire_values() {
