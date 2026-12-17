@@ -45,26 +45,54 @@ pub struct SourceFailure {
 
 impl std::fmt::Display for SourceFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.error)
+        write!(f, "[{}:{}] {}", self.symbol, self.source, self.error)
     }
 }
 
-impl std::error::Error for SourceFailure {}
+impl std::error::Error for SourceFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl PriceSourceError {
+    /// Canonical provider name for error reporting and metrics (#1541).
+    pub fn source_name(&self) -> &'static str {
+        match self {
+            Self::Binance(_) => "binance",
+            Self::Coinbase(_) => "coinbase",
+            Self::Pyth(_) => "pyth",
+            Self::Fixed(_) => "fixed",
+            Self::Config(_) => "config",
+            Self::Unsupported(_) => "unsupported",
+        }
+    }
+}
 
 impl std::fmt::Display for PriceSourceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Binance(e) => write!(f, "{}", e),
-            Self::Coinbase(e) => write!(f, "{}", e),
-            Self::Pyth(e) => write!(f, "{}", e),
-            Self::Fixed(e) => write!(f, "{}", e),
+            Self::Binance(e) => write!(f, "binance error: {}", e),
+            Self::Coinbase(e) => write!(f, "coinbase error: {}", e),
+            Self::Pyth(e) => write!(f, "pyth error: {}", e),
+            Self::Fixed(e) => write!(f, "fixed source error: {}", e),
             Self::Config(msg) => write!(f, "config error: {}", msg),
             Self::Unsupported(source) => write!(f, "unsupported source: {}", source),
         }
     }
 }
 
-impl std::error::Error for PriceSourceError {}
+impl std::error::Error for PriceSourceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Binance(e) => Some(e),
+            Self::Coinbase(e) => Some(e),
+            Self::Pyth(e) => Some(e),
+            Self::Fixed(e) => Some(e),
+            Self::Config(_) | Self::Unsupported(_) => None,
+        }
+    }
+}
 
 impl crate::retry::Retryable for PriceSourceError {
     fn is_retryable(&self) -> bool {
@@ -1287,5 +1315,25 @@ mod tests {
         // #1041 — timestamp far ahead of now: treated as stale, not fresh.
         // Previously, saturating_sub silently clamped age to 0.
         assert!(price.is_stale(60, 1000));
+    }
+
+    #[test]
+    fn price_source_error_preserves_source_identity_and_chain() {
+        use std::error::Error as _;
+
+        let inner = crate::binance::BinancePriceError::NetworkError("timeout".to_string());
+        let err = PriceSourceError::Binance(inner);
+        assert_eq!(err.source_name(), "binance");
+        assert!(err.source().is_some());
+        assert!(err.to_string().contains("binance"));
+
+        let failure = SourceFailure {
+            source: "binance".to_string(),
+            symbol: "BTC".to_string(),
+            token: "CADDR".to_string(),
+            error: err,
+        };
+        assert!(failure.source().is_some());
+        assert!(failure.to_string().contains("[BTC:binance]"));
     }
 }

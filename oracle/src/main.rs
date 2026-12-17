@@ -34,11 +34,13 @@ async fn main() {
     let config = match Config::from_env() {
         Ok(config) => Arc::new(config),
         Err(errors) => {
+            let summary = errors.exit_summary(CONFIG_ERROR_EXIT_CODE);
             tracing::error!(
-                "configuration failed: {} errors\n{}",
-                errors.0.len(),
-                errors
+                error_count = errors.0.len(),
+                exit_code = CONFIG_ERROR_EXIT_CODE,
+                "{summary}"
             );
+            eprintln!("{summary}");
             std::process::exit(CONFIG_ERROR_EXIT_CODE);
         }
     };
