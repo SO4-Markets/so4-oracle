@@ -178,15 +178,11 @@ jobs:
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
-        with:
-          toolchain: ${{ env.MSRV }}
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
-      - run: cargo install cargo-audit --locked
-      - run: cargo audit
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit --deny warnings
 
   # -- Docker image build + push to GHCR ----------------------------------
   docker:

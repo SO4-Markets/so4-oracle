@@ -30,21 +30,51 @@ pub mod prices;
 
 #[derive(Debug, Serialize)]
 pub struct ErrorBody {
+    pub code: String,
     pub error: String,
 }
 
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
+    pub code: String,
     pub message: String,
+}
+
+fn default_error_code(status: StatusCode, message: &str) -> String {
+    let normalized: String = message
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_string();
+    if normalized.is_empty() || normalized.len() > 48 {
+        format!("ERR_HTTP_{}", status.as_u16())
+    } else {
+        format!("ERR_{normalized}")
+    }
 }
 
 impl ApiError {
     pub fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        let message = message.into();
+        let code = default_error_code(status, &message);
         Self {
             status,
-            message: message.into(),
+            code,
+            message,
         }
+    }
+
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
     }
 }
 
@@ -53,6 +83,7 @@ impl IntoResponse for ApiError {
         (
             self.status,
             Json(ErrorBody {
+                code: self.code,
                 error: self.message,
             }),
         )
@@ -260,11 +291,11 @@ async fn track_metrics(
 
     let latency = start.elapsed();
     state.metrics.dec_http_in_flight();
-    state.metrics.record_http_request(
+    state.metrics.record_http_request_duration(
         &path,
         &method,
         response.status().as_u16(),
-        latency.as_millis() as u64,
+        latency,
     );
 
     response
@@ -282,6 +313,7 @@ async fn map_method_not_allowed(
         (
             StatusCode::METHOD_NOT_ALLOWED,
             Json(ErrorBody {
+                code: "ERR_METHOD_NOT_ALLOWED".to_string(),
                 error: "method_not_allowed".to_string(),
             }),
         )
@@ -378,6 +410,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             delete(admin::clear_blacklisted_key),
         )
         .route("/metrics", get(admin::metrics))
+        .route("/health/sources", get(admin::sources_health))
         .route(
             "/oracle/failed-submissions",
             get(prices::failed_submissions),
@@ -636,7 +669,17 @@ mod tests {
             .await
             .unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "ERR_METHOD_NOT_ALLOWED");
         assert_eq!(json["error"], "method_not_allowed");
+    }
+
+    #[test]
+    fn api_error_includes_structured_error_code() {
+        let err = super::ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized");
+        assert_eq!(err.code, "ERR_UNAUTHORIZED");
+        let custom = super::ApiError::new(StatusCode::BAD_REQUEST, "bad input")
+            .with_code("ERR_CUSTOM_VALIDATION");
+        assert_eq!(custom.code, "ERR_CUSTOM_VALIDATION");
     }
 
     #[tokio::test]

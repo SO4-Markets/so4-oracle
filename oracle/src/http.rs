@@ -19,16 +19,24 @@ pub fn truncate_error_body(body: &str) -> String {
     trimmed.chars().take(HTTP_ERROR_BODY_MAX_CHARS).collect()
 }
 
+/// Builds a `reqwest::Client` with the shared oracle user-agent and given timeout (#1539).
+pub fn build_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .user_agent("so4-oracle/0.1")
+        .build()
+        .expect("failed to build reqwest client")
+}
+
 /// Returns the process-wide shared HTTP client, initializing it on first use (resolves #355).
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .user_agent("so4-oracle/0.1")
-            .build()
-            .expect("failed to build reqwest client")
-    })
+    CLIENT.get_or_init(|| build_client(Duration::from_secs(15)))
+}
+
+/// Probe a local HTTP health endpoint using the shared HTTP client (#1539).
+pub async fn check_health_endpoint(url: &str) -> bool {
+    matches!(client().get(url).send().await, Ok(resp) if resp.status().is_success())
 }
 
 /// Header carrying the correlation id on every outbound request (#1455).

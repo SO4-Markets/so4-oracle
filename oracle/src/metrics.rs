@@ -14,10 +14,12 @@ pub const BUILD_COMMIT: &str = env!("GIT_SHA");
 pub const BUILD_RUSTC: &str = env!("RUSTC_VERSION");
 
 /// Cumulative latency bucket upper bounds, in seconds, matching the `if`
-/// ladder in `record_http_request`. The trailing `+Inf` slot counts every
-/// request for the route, so its length is `Counters::http_request_duration_buckets`'s
-/// inner-array length.
-const HTTP_DURATION_BUCKETS: [&str; 7] = ["0.01", "0.05", "0.1", "0.25", "0.5", "1", "+Inf"];
+/// ladder in `record_http_request_duration`. Includes a sub-millisecond
+/// (`0.0005` s = 500 µs) bucket for fast in-memory routes (#1538). The trailing
+/// `+Inf` slot counts every request for the route, so its length matches
+/// `Counters::http_request_duration_buckets`.
+const HTTP_DURATION_BUCKETS: [&str; 8] =
+    ["0.0005", "0.01", "0.05", "0.1", "0.25", "0.5", "1", "+Inf"];
 
 /// Bucket upper bounds for `oracle_price_cycle_duration_seconds_histogram`.
 /// Budget is 1 s; buckets capture sub-second cycles up to the 60 s tail
@@ -85,7 +87,7 @@ struct Counters {
     last_cycle_metrics_update: u64,
     http_requests_in_flight: u64,
     http_requests_total: BTreeMap<HttpRouteLabels, u64>,
-    http_request_duration_buckets: BTreeMap<String, [u64; 7]>,
+    http_request_duration_buckets: BTreeMap<String, [u64; 8]>,
     http_request_duration_sum: BTreeMap<String, f64>,
     http_auth_failures_total: BTreeMap<String, u64>,
     // Histogram fields for price-cycle duration.
@@ -287,6 +289,23 @@ impl Metrics {
     }
 
     pub fn record_http_request(&self, route: &str, method: &str, status: u16, latency_ms: u64) {
+        self.record_http_request_duration(
+            route,
+            method,
+            status,
+            std::time::Duration::from_millis(latency_ms),
+        );
+    }
+
+    /// Records HTTP request counters and histogram buckets with full `Duration`
+    /// precision so sub-millisecond latencies fall into `"0.0005"` (#1538).
+    pub fn record_http_request_duration(
+        &self,
+        route: &str,
+        method: &str,
+        status: u16,
+        latency: std::time::Duration,
+    ) {
         let status_class = format!("{}xx", status / 100);
         let labels = HttpRouteLabels {
             route: route.to_string(),
@@ -300,27 +319,30 @@ impl Metrics {
         let buckets = c
             .http_request_duration_buckets
             .entry(route.to_string())
-            .or_insert([0; 7]);
-        let latency_sec = latency_ms as f64 / 1000.0;
-        if latency_sec <= 0.01 {
+            .or_insert([0; 8]);
+        let latency_sec = latency.as_secs_f64();
+        if latency_sec <= 0.0005 {
             buckets[0] += 1;
         }
-        if latency_sec <= 0.05 {
+        if latency_sec <= 0.01 {
             buckets[1] += 1;
         }
-        if latency_sec <= 0.10 {
+        if latency_sec <= 0.05 {
             buckets[2] += 1;
         }
-        if latency_sec <= 0.25 {
+        if latency_sec <= 0.10 {
             buckets[3] += 1;
         }
-        if latency_sec <= 0.50 {
+        if latency_sec <= 0.25 {
             buckets[4] += 1;
         }
-        if latency_sec <= 1.00 {
+        if latency_sec <= 0.50 {
             buckets[5] += 1;
         }
-        buckets[6] += 1; // +Inf
+        if latency_sec <= 1.00 {
+            buckets[6] += 1;
+        }
+        buckets[7] += 1; // +Inf
 
         let sum = c
             .http_request_duration_sum
@@ -1070,5 +1092,26 @@ mod escape_label_value_tests {
         for (input, expected) in cases {
             assert_eq!(escape_label_value(input), expected, "input {input:?}");
         }
+    }
+
+    #[test]
+    fn http_duration_buckets_capture_sub_millisecond_latency() {
+        let metrics = Metrics::new();
+        metrics.record_http_request_duration(
+            "/prices",
+            "GET",
+            200,
+            std::time::Duration::from_micros(250),
+        );
+        metrics.record_http_request_duration(
+            "/prices",
+            "GET",
+            200,
+            std::time::Duration::from_millis(2),
+        );
+
+        let prom = metrics.to_prometheus("testnet");
+        assert!(prom.contains("oracle_http_request_duration_seconds_bucket{route=\"/prices\",le=\"0.0005\"} 1"));
+        assert!(prom.contains("oracle_http_request_duration_seconds_bucket{route=\"/prices\",le=\"0.01\"} 2"));
     }
 }

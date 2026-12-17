@@ -42,13 +42,17 @@ FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595
 WORKDIR /app
 
 # Install runtime dependencies. Only the trust store rustls needs: the
-# HEALTHCHECK below uses the binary itself, so curl is not installed (#1431).
+# HEALTHCHECK below uses the binary itself (`/app/oracle --health-check`),
+# so neither curl nor wget is installed in the runtime image (#1431, #1531).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && ! command -v curl >/dev/null \
+    && ! command -v wget >/dev/null
 
-# Copy the binary from builder
+# Copy the binary from builder as read/exec-only owned by root
 COPY --from=builder /app/target/release/oracle /app/oracle
+RUN chmod 555 /app/oracle
 
 # No configuration files are copied into the runtime stage: the binary embeds
 # config/tokens.json at compile time via include_str! (see
