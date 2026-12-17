@@ -144,7 +144,13 @@ impl std::str::FromStr for Network {
     }
 }
 
-/// A secret held in memory that is wiped (zeroised) when dropped (#1226).
+/// Guarded secret wrapper wiped on drop (#1226, #1530).
+///
+/// Redaction & serialization guards:
+/// - `fmt::Debug` and `fmt::Display` always emit `"<redacted>"` so tracing
+///   fields, error chains, and panic messages can never disclose raw secret bytes.
+/// - `serde::Serialize` serializes `"<redacted>"` instead of the underlying token.
+/// - `PartialEq` compares bytes in constant time (`crate::auth::constant_time_eq`).
 #[derive(Clone)]
 pub struct SecretString(zeroize::Zeroizing<String>);
 
@@ -158,24 +164,28 @@ impl SecretString {
     }
 }
 
+/// Redacts secret contents from debug formatting (`{:?}`) to prevent log leakage.
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("<redacted>")
     }
 }
 
+/// Redacts secret contents from display formatting (`{}`) to prevent log leakage.
 impl fmt::Display for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("<redacted>")
     }
 }
 
+/// Constant-time equality guard to avoid timing side channels during comparison.
 impl PartialEq for SecretString {
     fn eq(&self, other: &Self) -> bool {
         crate::auth::constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
     }
 }
 
+/// Serialization guard ensuring `SecretString` never leaks plaintext in JSON or structured telemetry.
 impl serde::Serialize for SecretString {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str("<redacted>")
@@ -255,6 +265,9 @@ pub struct Config {
     /// Per-price-source retry overrides (#1614). Sources absent from the map
     /// use [`SourceRetryPolicy::default`]. Parsed from `SOURCE_RETRY_CONFIG`.
     pub source_retry_policies: std::collections::BTreeMap<String, SourceRetryPolicy>,
+    /// Maximum entries retained in the in-memory failure ring buffer (#1537).
+    /// Env: `FAILURE_RING_CAPACITY`, default `256`, max `10_000`.
+    pub failure_ring_capacity: usize,
     /// Base URL for Coinbase exchange-rate requests. Defaults to the production
     /// endpoint; `COINBASE_BASE_URL` overrides it. Test-only override for
     /// pointing price fetches at a local mock server (#1264).
@@ -468,6 +481,27 @@ impl Config {
         let source_retry_policies = collect_or_default!(
             load_source_retry_policies(lookup("SOURCE_RETRY_CONFIG").as_deref()),
             Default::default()
+        );
+
+        let failure_ring_capacity: usize = collect_or_default!(
+            (|| {
+                let cap: usize = parse_or_default(
+                    &mut lookup,
+                    "FAILURE_RING_CAPACITY",
+                    &crate::state::FAILURE_RING_CAPACITY.to_string(),
+                )?;
+                if cap == 0 || cap > crate::state::MAX_FAILURE_RING_CAPACITY {
+                    return Err(EnvError::InvalidVar {
+                        var: "FAILURE_RING_CAPACITY",
+                        reason: format!(
+                            "must be between 1 and {}, got {cap}",
+                            crate::state::MAX_FAILURE_RING_CAPACITY
+                        ),
+                    });
+                }
+                Ok(cap)
+            })(),
+            crate::state::FAILURE_RING_CAPACITY
         );
 
         let role_store_contract_id =
@@ -785,8 +819,7 @@ impl Config {
             keeper_loop_interval,
             price_feed,
             source_retry_policies,
-            coinbase_base_url,
-            binance_base_url,
+            failure_ring_capacity,
         })
     }
 
@@ -1188,6 +1221,7 @@ impl Config {
             keeper_loop_interval: std::time::Duration::from_secs(10),
             price_feed: PriceFeedConfig { tokens: vec![] },
             source_retry_policies: Default::default(),
+            failure_ring_capacity: crate::state::FAILURE_RING_CAPACITY,
         }
     }
 }
@@ -1234,9 +1268,9 @@ mod tests {
         let secret = "SCVXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX";
         let value = SecretString::new(secret.to_string());
 
-        assert!(!format!("{:?}", value).contains(secret));
-        assert!(!format!("{}", value).contains(secret));
-        assert!(!serde_json::to_string(&value).unwrap().contains(secret));
+        assert_eq!(format!("{:?}", value), "<redacted>");
+        assert_eq!(format!("{}", value), "<redacted>");
+        assert_eq!(serde_json::to_string(&value).unwrap(), "\"<redacted>\"");
     }
 
     #[test]

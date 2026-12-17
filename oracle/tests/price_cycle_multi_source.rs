@@ -56,6 +56,7 @@ fn test_state(rpc_url: &str, tokens: Vec<TokenConfig>) -> Arc<AppState> {
         keeper_loop_interval: Duration::from_millis(1000),
         price_feed: PriceFeedConfig { tokens },
         source_retry_policies: Default::default(),
+        failure_ring_capacity: oracle::state::FAILURE_RING_CAPACITY,
     });
     Arc::new(AppState::new(config))
 }

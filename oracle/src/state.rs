@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::metrics::Metrics;
 
 pub const FAILURE_RING_CAPACITY: usize = 256;
+pub const MAX_FAILURE_RING_CAPACITY: usize = 10_000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CachedPrice {
@@ -435,12 +436,13 @@ impl AppState {
         // (#1472, #1473); AppState just carries the Arc'd decoded keys.
         let price_signing_key = config.keeper_private_key.clone();
         let tx_signing_key = config.keeper_secret_key.clone();
+        let failure_ring_capacity = config.failure_ring_capacity;
         Self {
             config,
             http: crate::http::client().clone(),
             price_cache: Arc::new(RwLock::new(PriceCache::default())),
             cycle_status: Arc::new(RwLock::new(CycleStatus::default())),
-            failures: Arc::new(Mutex::new(RingBuffer::default())),
+            failures: Arc::new(Mutex::new(RingBuffer::new(failure_ring_capacity))),
             keeper_status: Arc::new(RwLock::new(KeeperStatus::default())),
             in_flight_keys: Arc::new(Mutex::new(HashMap::new())),
             ready_cache: Arc::new(RwLock::new(ReadyCache::default())),
@@ -618,6 +620,28 @@ mod signing_key_state_tests {
         ));
         let state = AppState::new(Arc::new(config));
         assert!(state.price_signing_key.is_some());
+    }
+
+    #[test]
+    fn app_state_uses_configured_failure_ring_capacity() {
+        let mut config = Config::default_for_tests();
+        config.failure_ring_capacity = 4;
+        let state = AppState::new(Arc::new(config));
+        let mut ring = state.failures.lock().unwrap();
+        for idx in 0..6 {
+            ring.push(FailedSubmission::Keeper {
+                at: SystemTime::UNIX_EPOCH,
+                operation: format!("op-{idx}"),
+                network: "testnet".to_string(),
+                key: None,
+                tx_hash: None,
+                error: "err".to_string(),
+                timestamp: idx as u64,
+                ledger_seq: idx as u32,
+            });
+        }
+        assert_eq!(ring.len(), 4);
+    }
         assert!(state.tx_signing_key.is_some());
 
         let state = AppState::new(Arc::new(Config::default_for_tests()));

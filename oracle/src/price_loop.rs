@@ -901,6 +901,7 @@ mod tests {
                 tokens: vec![token],
             },
             source_retry_policies: Default::default(),
+            failure_ring_capacity: crate::state::FAILURE_RING_CAPACITY,
         };
         Arc::new(AppState::new(Arc::new(config)))
     }
@@ -1178,6 +1179,7 @@ mod tests {
             keeper_loop_interval: Duration::from_millis(50),
             price_feed: PriceFeedConfig { tokens: vec![] },
             source_retry_policies: Default::default(),
+            failure_ring_capacity: crate::state::FAILURE_RING_CAPACITY,
         };
         Arc::new(AppState::new(Arc::new(config)))
     }
