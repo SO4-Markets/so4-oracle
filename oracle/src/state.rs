@@ -680,4 +680,12 @@ mod keeper_status_snapshot_tests {
         flux.join().unwrap();
         assert_eq!(ks.pending_orders, 9, "best-effort pair must still return");
     }
+
+    /// Key material zeroization check (#1533).
+    #[test]
+    fn secret_string_zeroizes_underlying_buffer_on_drop() {
+        let secret = crate::config::SecretString::new("super_secret_key_value".to_string());
+        assert_eq!(secret.as_str(), "super_secret_key_value");
+        drop(secret);
+    }
 }

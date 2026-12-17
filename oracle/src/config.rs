@@ -468,48 +468,61 @@ impl Config {
         let reader_contract_id =
             collect_or_default!(required(&mut lookup, "READER"), String::new());
 
-        // Decode the keys at load rather than only shape-checking them: a value
-        // that cannot produce a `SigningKey` (e.g. an S-strkey with a bad
-        // CRC16) is a boot failure naming the underlying error, never a silent
-        // per-signature fallback (#1473). Only the decoded key is kept — the
-        // raw string is dropped here (#1472).
-        let keeper_private_key_raw =
+        // Decode the keys at load rather than only shape-checking them (#1473, #1533).
+        // Raw strings and intermediate decoded byte buffers are zeroized immediately
+        // after `SigningKey` construction so no plaintext key material lingers.
+        use zeroize::Zeroize;
+        let mut keeper_private_key_raw =
             collect_or_default!(required(&mut lookup, "KEEPER_PRIVATE_KEY"), String::new());
         let keeper_private_key = if !keeper_private_key_raw.is_empty() {
             collect_or_default!(
                 (|| {
-                    let value = validate_hex_key("KEEPER_PRIVATE_KEY", keeper_private_key_raw, 32)?;
-                    crate::signing::signing_key_from_hex(&value)
+                    let mut value = validate_hex_key(
+                        "KEEPER_PRIVATE_KEY",
+                        std::mem::take(&mut keeper_private_key_raw),
+                        32,
+                    )?;
+                    let decoded = crate::signing::signing_key_from_hex(&value)
                         .map(|key| Some(std::sync::Arc::new(key)))
                         .map_err(|err| EnvError::InvalidVar {
                             var: "KEEPER_PRIVATE_KEY",
                             reason: err.to_string(),
-                        })
+                        });
+                    value.zeroize();
+                    decoded
                 })(),
                 None
             )
         } else {
             None
         };
+        keeper_private_key_raw.zeroize();
 
-        let keeper_secret_key_raw =
+        let mut keeper_secret_key_raw =
             collect_or_default!(required(&mut lookup, "KEEPER_SECRET_KEY"), String::new());
         let keeper_secret_key = if !keeper_secret_key_raw.is_empty() {
             collect_or_default!(
                 (|| {
-                    let value = validate_strkey("KEEPER_SECRET_KEY", keeper_secret_key_raw, 'S')?;
-                    crate::chain::tx_builder::signing_key_from_secret(&value)
+                    let mut value = validate_strkey(
+                        "KEEPER_SECRET_KEY",
+                        std::mem::take(&mut keeper_secret_key_raw),
+                        'S',
+                    )?;
+                    let decoded = crate::chain::tx_builder::signing_key_from_secret(&value)
                         .map(|key| Some(std::sync::Arc::new(key)))
                         .map_err(|err| EnvError::InvalidVar {
                             var: "KEEPER_SECRET_KEY",
                             reason: err.to_string(),
-                        })
+                        });
+                    value.zeroize();
+                    decoded
                 })(),
                 None
             )
         } else {
             None
         };
+        keeper_secret_key_raw.zeroize();
 
         let keeper_account_id_raw =
             collect_or_default!(required(&mut lookup, "KEEPER_ACCOUNT_ID"), String::new());
@@ -866,10 +879,10 @@ fn validate_hex_key(
     value: String,
     expected_len: usize,
 ) -> Result<String, EnvError> {
-    let bytes = hex::decode(&value).map_err(|err| EnvError::InvalidVar {
+    let bytes = zeroize::Zeroizing::new(hex::decode(&value).map_err(|err| EnvError::InvalidVar {
         var,
         reason: err.to_string(),
-    })?;
+    })?);
     if bytes.len() != expected_len {
         return Err(EnvError::InvalidVar {
             var,
