@@ -1,6 +1,6 @@
 # Build stage
-# Must stay >= the highest MSRV in Cargo.lock — stellar-rpc-client 27 requires
-# Rust 1.93, jsonrpsee 0.26 requires 1.85, axum 0.8 requires 1.80.
+# Must stay >= [workspace.package] rust-version in Cargo.toml; bump both
+# together when raising the MSRV.
 FROM rust:1.95-slim AS builder
 
 WORKDIR /app
@@ -46,7 +46,7 @@ USER oracle
 # Expose port
 EXPOSE 8080
 
-# Health check
+# Health check — /health is an in-process route (no RPC calls); 3 s is ample.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:8080/health || exit 1
 
